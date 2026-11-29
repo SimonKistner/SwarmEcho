@@ -37,7 +37,7 @@ DEPENDENCY_FILES = ("cluster/Dockerfile", "pyproject.toml", "uv.lock")
 RESERVED_OVERRIDES = {"level", "levels", "logging.run_name", "logging.log_dir", "logging.wandb_mode",
                       "logging.wandb_group", "logging.use_timestamp_postfix"}
 APPROVED_EXISTING_RUNS = {}
-PRIORITY = 41
+PRIORITY = 42
 
 
 def read_json(path):
