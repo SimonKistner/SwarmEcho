@@ -25,7 +25,7 @@ _CACHE = {}
 @lru_cache(maxsize=1)
 def source_identity():
     digest = hashlib.sha256()
-    for name in ("relay_candidates.py", "relay_global.py", "obstacles.py"):
+    for name in ("relay_candidates.py", "relay_global.py", "obstacles.py", "random_bases.py"):
         digest.update(Path(__file__).with_name(name).read_bytes())
     return digest.hexdigest()
 
@@ -136,7 +136,9 @@ def sample_pools(record, cfg, building, fractions, *, seed=SAMPLING_SEED,
     clearance = max(cfg.drone_radius + cfg.obstacle_planning_clearance_m - 1e-4,
                     cfg.drone_radius + MARGIN)
     start = start_position(base, lower, upper, lo, hi, cfg)
-    anchors = np.unique(np.concatenate((vertices, start[None])), axis=0)
+    extra_starts = np.asarray([start_position(b, lower, upper, lo, hi, cfg)
+                               for b in record.get("gc_bases", [])], np.float32).reshape(-1, 3)
+    anchors = np.unique(np.concatenate((vertices, start[None], extra_starts)), axis=0)
     anchors = anchors[legal(anchors, lo, hi, lower, upper, clearance)]
     volume = float(np.prod(world.astype(np.float64)))
     budgets = {}
@@ -226,6 +228,9 @@ def prepare_record(record, cfg, building, options, *, randomize_base=False, cach
     Stored separately from pool geometry, whose identity and float32 record
     format remain unchanged. No agent-budget dependency or silent truncation.
     """
+    if randomize_base and "gc_bases" not in record:
+        from swarmecho.env.random_bases import prepare_random_base_record
+        record = prepare_random_base_record(record, building, cfg)
     lo, hi = (np.asarray(record[key], np.float32) for key in ("solid_min", "solid_max"))
     world = np.asarray(record.get("world_size", building.world_size_m), np.float32)
     base = np.asarray(record.get("base_position", building.base_position_m), np.float32)
@@ -241,7 +246,8 @@ def prepare_record(record, cfg, building, options, *, randomize_base=False, cach
                   "comm_radius": cfg.comm_radius, "base_radius": cfg.comm_radius_base,
                   "visual_radius": cfg.visual_radius, "margin": MARGIN}
     identity.update(json.dumps(parameters, sort_keys=True).encode())
-    for value in (lo, hi, world, base, vertices, lower):
+    for value in (lo, hi, world, base, vertices, lower,
+                  record.get("gc_bases", np.empty((0, 3), np.float32))):
         identity.update(str(value.shape).encode())
         identity.update(value.tobytes())
     key = identity.hexdigest()
@@ -264,8 +270,12 @@ def prepare_record(record, cfg, building, options, *, randomize_base=False, cach
                     or data["gc_parents"].dtype != np.int32
                     or data["gc_flight_reachable"].shape != (size,)
                     or int(data["gc_random_size"]) + int(data["gc_anchor_size"]) != size
-                    or randomize_base and (data["gc_radio"].shape != (size, size)
-                                           or data["gc_components"].shape != (size,))):
+                    or randomize_base and (data["gc_base_hops"].shape != (len(record["gc_bases"]), size)
+                                           or data["gc_base_reachable"].shape != (len(record["gc_bases"]), size)
+                                           or data["gc_base_parents"].shape != (len(record["gc_bases"]), size)
+                                           or data["gc_base_starts"].shape != (len(record["gc_bases"]), 3)
+                                           or data["gc_base_hops"].dtype != np.int32
+                                           or data["gc_base_parents"].dtype != np.int32)):
                 data = None
         except (OSError, ValueError, KeyError, EOFError, BadZipFile):
             data = None
@@ -281,8 +291,7 @@ def prepare_record(record, cfg, building, options, *, randomize_base=False, cach
         real_size = len(points)
         start_ok = bool(legal(start[None], lo, hi, lower, upper, clearance)[0])
         if randomize_base:
-            # Randomized-base JAX queries need the stored radio graph and flight
-            # components. Fixed-base maps retain only reachability/hop labels.
+            # Build shared graphs once; retain only per-base labels on the device.
             flight = np.zeros((real_size, real_size), bool)
             radio = np.zeros_like(flight)
             for index, point in enumerate(points):
@@ -314,8 +323,24 @@ def prepare_record(record, cfg, building, options, *, randomize_base=False, cach
                 "gc_anchor_size": np.asarray(sampling["fixed_anchors"], np.int32),
                 "gc_identity": np.frombuffer(bytes.fromhex(key), np.uint8).copy()}
         if randomize_base:
-            data["gc_radio"] = radio
-            data["gc_components"] = labels
+            base_starts, base_reachable, base_hops, base_parents = [], [], [], []
+            for position in record["gc_bases"]:
+                origin = start_position(position, lower, upper, lo, hi, cfg)
+                seed = visible(origin, points, lo, hi, plan_clearance)
+                touched = np.zeros(real_size, bool)
+                touched[labels[seed]] = True
+                allowed = touched[labels]
+                first = visible(position, points, lo, hi, 0.) & (
+                    np.linalg.norm(points - position, axis=1) <= range_limit(cfg.comm_radius_base))
+                k, parent = hops(radio, first, allowed)
+                base_starts.append(origin)
+                base_reachable.append(allowed)
+                base_hops.append(k)
+                base_parents.append(parent)
+            data.update(gc_base_starts=np.asarray(base_starts, np.float32),
+                        gc_base_reachable=np.asarray(base_reachable, bool),
+                        gc_base_hops=np.asarray(base_hops, np.int32),
+                        gc_base_parents=np.asarray(base_parents, np.int32))
         folder.mkdir(parents=True, exist_ok=True)
         temporary = folder / f".{key}.{uuid.uuid4().hex}.tmp"
         try:

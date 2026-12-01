@@ -16,7 +16,7 @@ def make_calculator(cfg, geometry, building, bank, options, *, randomize_base=Fa
         get = lambda name, map_id: arrays[name]
         size = len(record["gc_points"])
     else:
-        if "gc_points" not in bank.arrays or randomize_base and "gc_radio" not in bank.arrays:
+        if "gc_points" not in bank.arrays or randomize_base and "gc_base_hops" not in bank.arrays:
             raise ValueError("Global relay map bank was not prepared for the selected mode/base settings.")
         get = bank.get
         size = bank.arrays["gc_points"].shape[1]
@@ -42,43 +42,14 @@ def make_calculator(cfg, geometry, building, bank, options, *, randomize_base=Fa
             return jnp.all(jnp.isfinite(point) & (point >= lower) & (point <= upper), axis=-1) & ~inside
 
         if randomize_base:
-            start = jnp.clip(base + jnp.asarray([0, 0, cfg.drone_radius]), lower + MARGIN, upper - MARGIN)
-            def lift(value):
-                point, attempts = value
-                inside = jnp.all((point >= lo - planning) & (point <= hi + planning), axis=-1)
-                top = jnp.max(jnp.where(inside, hi[:, 2] + planning + MARGIN, -jnp.inf), initial=-jnp.inf)
-                return point.at[2].set(jnp.maximum(point[2], top)), attempts + 1
-            def blocked(value):
-                point, attempts = value
-                return (attempts <= lo.shape[0]) & jnp.any(jnp.all(
-                    (point >= lo - planning) & (point <= hi + planning), axis=-1))
-            start, _ = jax.lax.while_loop(blocked, lift, (start, jnp.int32(0)))
-            start_ok = legal(start)
-            labels = get("gc_components", map_id).astype(jnp.int32)
-            seed = visible(start, points, planning) & real & start_ok
-            touched = jnp.zeros((size,), jnp.int32).at[labels].max(seed.astype(jnp.int32)) > 0
-            reachable = touched[labels] & real
-            start_links = visible(start, points) & (jnp.linalg.norm(points - start, axis=-1) <= range_limit(cfg.comm_radius))
-            graph = jnp.pad(get("gc_radio", map_id), ((0, 1), (0, 1)))
-            graph = graph.at[-1, :-1].set(start_links).at[:-1, -1].set(start_links)
-            points = jnp.concatenate((points, start[None]))
-            reachable = jnp.concatenate((reachable, jnp.asarray([start_ok])))
-            graph &= reachable[:, None] & reachable[None, :]
-            first = reachable & visible(base, points) & (
-                jnp.linalg.norm(points - base, axis=-1) <= range_limit(cfg.comm_radius_base))
-            counts = jnp.where(first, 1, INF).astype(jnp.int32)
-            parents = jnp.where(first, -1, -2).astype(jnp.int32)
-            def condition(value):
-                frontier, _, _, depth = value
-                return jnp.any(frontier) & (depth < size + 1)
-            def step(value):
-                frontier, counts, parents, depth = value
-                edges = graph & frontier[:, None]
-                fresh = jnp.any(edges, axis=0) & (counts == INF)
-                origins = jnp.argmax(edges, axis=0).astype(jnp.int32)
-                return fresh, jnp.where(fresh, depth + 1, counts), jnp.where(fresh, origins, parents), depth + 1
-            _, counts, parents, _ = jax.lax.while_loop(condition, step, (first, counts, parents, jnp.int32(1)))
-            base_ok = start_ok
+            bases = get("gc_bases", map_id)
+            matches = jnp.all(jnp.abs(bases - base) <= 1e-5, axis=-1) & get("gc_base_valid", map_id)
+            index = jnp.argmax(matches)
+            start = get("gc_base_starts", map_id)[index]
+            reachable = get("gc_base_reachable", map_id)[index] & real
+            counts = get("gc_base_hops", map_id)[index].astype(jnp.int32)
+            parents = get("gc_base_parents", map_id)[index].astype(jnp.int32)
+            base_ok = jnp.any(matches) & legal(start)
         else:
             start = get("gc_start", map_id)
             reachable = get("gc_flight_reachable", map_id) & real
@@ -99,7 +70,7 @@ def make_calculator(cfg, geometry, building, bank, options, *, randomize_base=Fa
         add_target = radio[radio_index] < optical[optical_index]
         chosen = jnp.where(add_target, radio_index, optical_index)
         count = jnp.minimum(optical[optical_index], radio[radio_index])
-        direct = target_legal & visible(base, target) & (
+        direct = target_legal & visible(base, target, 0. if randomize_base else MARGIN) & (
             jnp.linalg.norm(base - target) <= range_limit(cfg.comm_radius_base))
         count = jnp.where(direct, 1, count).astype(jnp.int32)
         valid = base_ok & (count < INF) & (count >= 1)

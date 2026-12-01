@@ -439,7 +439,7 @@ def select_maps(folder, metadata, seed, training_count, evaluation_count=0):
     return choices[:training_count], choices[training_count:]
 
 
-def load_records(folder, choices, *, require_corner=False, include_target=True):
+def load_records(folder, choices, *, require_corner=False, include_target=True, random_base_cfg=None):
     """Read only selected maps; values retain their natural, unpadded shapes."""
     maps = []
     for item in choices:
@@ -476,6 +476,11 @@ def load_records(folder, choices, *, require_corner=False, include_target=True):
                 or record["solid_min"].ndim != 2 or record["solid_min"].shape[1] != 3
                 or record["base_position"].shape != (3,)):
             raise ValueError(f"Invalid roadmap array shape in {source}")
+        if random_base_cfg is not None:
+            from swarmecho.env.buildings import load_building
+            from swarmecho.env.random_bases import prepare_random_base_record
+            record = prepare_random_base_record(
+                record, load_building(folder / "maps" / f"{item['id']}.yaml"), random_base_cfg)
         maps.append(record)
     return maps
 

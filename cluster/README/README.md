@@ -22,6 +22,14 @@ output is retained in each submission's `.submissions/<run>/submission.log`.
 Repeated preparation uses a new local receipt directory, retaining previous
 snapshots even when the experiment display name has no timestamp.
 
+## Random-base TarMAC / auxiliary ablations
+
+The [prepared four-variant manifest](../manifests/random-base/g03_random_cell_base_2b.json)
+uses three paired seeds at 2B steps each and pins the compatible existing G03 pool.
+See [local results, concise names and submission indices](../../docs/ablations/random-cell-bases.md#prepared-cluster-submissions).
+Sampling and all four local training controls passed; the guide records timings,
+shared validation-case checks and the limits of the small local smoke test.
+
 ## Check allocated GPU slots
 
 ```powershell

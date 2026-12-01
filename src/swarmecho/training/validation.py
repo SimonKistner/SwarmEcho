@@ -175,6 +175,16 @@ class ValidationRunner:
                 "fixed_targets": self.config.fixed_targets,
                 "gate": [level.evaluation.early_exit_success_rate, level.evaluation.early_exit_hold_evals,
                          level.evaluation.early_exit_min_success_length_reduction]}
+        if level.training.randomize_base:
+            task["random_cell_bases"] = "v1-min-two"
+            task["target_spawn_eligibility"] = asdict(level.training.target_spawn_eligibility)
+            task["sampling_seed"] = level.training.bank_selection_seed
+            task["spawn_pair_max_attempts"] = level.training.spawn_pair_max_attempts
+            src = Path(__file__).resolve().parents[1]
+            task["sampling_source"] = hashlib.sha256(b"".join(
+                (src / name).read_bytes().replace(b"\r\n", b"\n") for name in (
+                    "env/random_bases.py", "env/environment.py", "env/relay_candidates.py",
+                    "env/relay_global.py", "training/random_base_eligibility.py"))).hexdigest()
         if self.config.mode != "held_out_maps":
             task["mode"] = self.config.mode
         self.identity = hashlib.sha256(json.dumps(task, sort_keys=True).encode()).hexdigest()
@@ -188,6 +198,7 @@ class ValidationRunner:
         self.hold_count, self.last_update = 0, -1
         self.last_metrics = {}
         self.case_targets = None
+        self.case_bases = None
         self._functions = None
         self.checkpoint_path = Path(checkpoint_path) if checkpoint_path else None
         self.checkpoint_dir = Path(checkpoint_dir) if checkpoint_dir is not None else None
@@ -216,6 +227,10 @@ class ValidationRunner:
                 self.map_ids = data["map_ids"].copy()
                 self.case_keys = data["keys"].copy()
                 self.case_targets = data["targets"].copy()
+                if level.training.randomize_base:
+                    if "bases" not in data:
+                        raise ValueError("Frozen random-base validation cases have no base positions.")
+                    self.case_bases = data["bases"].copy()
             self._check_cases()
         else:
             self.map_ids, self.case_keys = case_plan(self.config.seed, len(self.paths), self.config.num_episodes,
@@ -259,6 +274,9 @@ class ValidationRunner:
                 or self.case_keys.shape != (n, 2) or self.case_keys.dtype != np.uint32
                 or self.case_targets.shape != (n, 3) or not np.all(np.isfinite(self.case_targets))):
             raise ValueError("Invalid frozen validation cases.")
+        if self.level.training.randomize_base and (self.case_bases is None
+                or self.case_bases.shape != (n, 3) or not np.all(np.isfinite(self.case_bases))):
+            raise ValueError("Invalid frozen validation bases.")
 
     def _prepare(self):
         if self._functions is not None:
@@ -270,13 +288,14 @@ class ValidationRunner:
         buildings = [load_building(path) for path in self.paths]
         plan = level.reward.requires_geodesic
         options = dict(dynamic_max_geo_distance=level.training.dynamic_max_geo_distance.enabled,
-            relay_options=level.training.dynamic_max_geo_distance, randomize_base=False)
+            relay_options=level.training.dynamic_max_geo_distance, randomize_base=level.training.randomize_base)
         pool = self.paths[0].parent.parent
         records = None
         if all(path.parent == self.paths[0].parent and (pool / "records" / f"{path.stem}.npz").is_file()
                for path in self.paths):
             from swarmecho.curriculum_config.maps.random_building_bank.generate_bank import load_records
-            records = load_records(pool, [{"id": path.stem} for path in self.paths], include_target=True)
+            records = load_records(pool, [{"id": path.stem} for path in self.paths], include_target=True,
+                random_base_cfg=cfg if level.training.randomize_base else None)
             bank = prepare_bank_from_records(records, buildings[0], cfg,
                 interiors=[b.interior_cells for b in buildings], relay_cache_dir=pool / "relay_cache", **options)
         else:
@@ -285,7 +304,7 @@ class ValidationRunner:
             from swarmecho.training.geo_auxiliary import PathLabels
             self.geo_labels = PathLabels(self.paths,cfg,buildings=buildings,records=records,
                 directory=self.directory/"geo_probe_auxiliary",
-                grid_shape=level.training.geo_probe_auxiliary.grid_shape)
+                grid_shape=level.training.geo_probe_auxiliary.grid_shape, randomize_base=level.training.randomize_base)
         self._functions = make_env_fns(buildings[0], cfg, building_bank=bank,
             plan_geodesic=plan, allow_redundancy_reward=level.reward.allow_redundancy_reward,
             target_found_requires_delivery=level.reward.target_found_requires_delivery,
@@ -295,6 +314,22 @@ class ValidationRunner:
             progress_based_cluster_tiebreaker_soft=level.reward.progress_based_cluster_tiebreaker_soft,
             delivery_gap_vesting_enabled=level.reward.delivery_gap_vesting_enabled,
             priveleged_vote_reward=level.reward.priveleged_vote_reward, **options)
+        if level.training.randomize_base:
+            import jax.numpy as jnp
+            from swarmecho.training.random_base_eligibility import RandomBaseEligibility
+            from swarmecho.training.map_selection import building_identity
+            support = RandomBaseEligibility(level, bank, map_identities=[
+                building_identity(b, p.stem) for b, p in zip(buildings, self.paths)])
+            raw_reset, step, observations, metrics = self._functions
+            support.prepare(raw_reset, pool / "target_spawn_eligibility")
+            table, _, supported = support.tables()
+            if not np.all(supported):
+                raise ValueError("A validation map has no sampled class-2+ base/target support; inspect maps or increase samples_per_map.")
+            weights = jnp.asarray(table)
+            def supported_reset(key, **kwargs):
+                kwargs.setdefault("target_spawn_weights", weights)
+                return raw_reset(key, **kwargs)
+            self._functions = supported_reset, step, observations, metrics
         return self._functions
 
     def run(self, model, *, update, steps, spawn_sampler=None):
@@ -312,6 +347,7 @@ class ValidationRunner:
             self.map_ids, self.case_keys = case_plan(self.config.seed, len(self.paths), self.config.num_episodes,
                 self.level.env.geometric_agent_budget, generation=update)
             self.case_targets = None
+            self.case_bases = None
         fields = {name: [] for name in ("return", "length", "success", "target_found", "visually_found", "population")}
         if self.level.env.adapt_size.enabled:
             fields["useless_agents"] = []
@@ -323,7 +359,7 @@ class ValidationRunner:
         if return_delivery_timing:
             fields["first_sighting_step"] = []
             fields["first_delivery_step"] = []
-        targets = []
+        targets, bases = [], []
         geo_scores = []
         information_counts = np.zeros(3, dtype=np.int64)
         return_geo = hasattr(model,"geo_probe_head")
@@ -338,6 +374,7 @@ class ValidationRunner:
                 horizon=self.level.env.max_steps, action_noise_max=0.,
                 case_map_ids=jnp.asarray(self.map_ids[indices]), case_keys=jnp.asarray(self.case_keys[indices]),
                 case_targets=jnp.asarray(self.case_targets[indices]) if self.case_targets is not None else None,
+                case_bases=jnp.asarray(self.case_bases[indices]) if self.case_bases is not None else None,
                 return_population=True, return_required_agents=return_required,
                 return_useless_agents=self.level.env.adapt_size.enabled,
                 return_information=True, return_hold_outcomes=return_hold_outcomes,
@@ -388,17 +425,24 @@ class ValidationRunner:
                     if valid[lane].any():
                         geo_scores.append(scored[lane,valid[lane]].mean(axis=0))
             targets.append(np.asarray(batch[8])[:size])
+            bases.append(np.asarray(batch[9])[:size])
             terminal_print(f"[VALIDATION] {end}/{self.config.num_episodes} episodes", flush=True)
         outcomes = {name: np.concatenate(values) for name, values in fields.items()}
         sampled_targets = np.concatenate(targets)
         if self.case_targets is not None and not np.array_equal(sampled_targets, self.case_targets):
             raise ValueError("Validation reset did not retain the frozen target positions.")
         self.case_targets = sampled_targets
+        if self.level.training.randomize_base:
+            sampled_bases = np.concatenate(bases)
+            if self.case_bases is not None and not np.array_equal(sampled_bases, self.case_bases):
+                raise ValueError("Validation reset did not retain frozen base positions.")
+            self.case_bases = sampled_bases
         if self.config.fixed_targets and not self.cases_path.is_file():
             temporary = self.cases_path.with_suffix(".tmp")
             with temporary.open("wb") as stream:
                 np.savez_compressed(stream, identity=np.frombuffer(self.identity.encode(), dtype=np.uint8),
-                    map_ids=self.map_ids, keys=self.case_keys, targets=self.case_targets)
+                    map_ids=self.map_ids, keys=self.case_keys, targets=self.case_targets,
+                    **({"bases": self.case_bases} if self.case_bases is not None else {}))
             os.replace(temporary, self.cases_path)
         metrics, per_map = summarize_outcomes(self.map_ids, outcomes, self.map_names, self.level.env.max_steps)
         metrics.update(information_percentages(information_counts))

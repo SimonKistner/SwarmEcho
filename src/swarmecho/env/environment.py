@@ -96,6 +96,17 @@ class EnvState(NamedTuple):
         return jnp.concatenate((authored, self.obstacle_max), axis=-2)
 
     @property
+    def planning_base_pos(self):
+        # A floor-mounted station is inside the drone-clearance expansion of
+        # an upper-storey slab. Use its prevalidated launch anchor for paths.
+        if self.building_bank is not None and "gc_base_starts" in self.building_bank.arrays:
+            bases = self.building_bank.get("gc_bases", self.map_id)
+            valid = self.building_bank.get("gc_base_valid", self.map_id)
+            index = jnp.argmin(jnp.where(valid, jnp.sum((bases - self.base_pos) ** 2, axis=-1), jnp.inf))
+            return self.building_bank.get("gc_base_starts", self.map_id)[index]
+        return self.base_pos
+
+    @property
     def planning_vertices(self):
         if self.building_bank is not None:
             return self.building_bank.get("vertices", self.map_id)
@@ -281,7 +292,7 @@ def chain_diagnostics(state: EnvState) -> tuple[jax.Array, jax.Array]:
 
 def chain_distance_matrix(state: EnvState):
     """Distances for [base, target, agents], computed once per transition."""
-    points = jnp.concatenate((state.base_pos[None], state.target_pos[None], state.pos))
+    points = jnp.concatenate((state.planning_base_pos[None], state.target_pos[None], state.pos))
     return pairwise_free_space_distance(points, state.planning_vertices,
                                        state.planning_distances, state.planning_min, state.planning_max)
 
@@ -1029,6 +1040,12 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
     from swarmecho.env.buildings import validate_feature_clearance
     validate_radar_config(cfg)
     validate_feature_clearance(building, cfg.drone_radius + cfg.obstacle_planning_clearance_m)
+    cell_bases = bool(randomize_base and dynamic_max_geo_distance and relay_options is not None
+                      and relay_options.mode == "global_candidates")
+    if cell_bases and building_bank is None:
+        from swarmecho.env.building_bank import prepare_bank
+        building_bank = prepare_bank([building], cfg, plan=True, dynamic_max_geo_distance=True,
+                                     relay_options=relay_options, randomize_base=True)
     if building_bank is not None:
         if cfg.num_obstacles:
             raise ValueError("Building banks cannot be combined with generated obstacles.")
@@ -1225,7 +1242,7 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
         return (points_inside_aabbs(point, authored_min, authored_max, wall_buffer)
                 | points_inside_aabbs(point, obstacle_min, obstacle_max, cfg.obstacle_target_buffer_m))
 
-    def sample_target(key, obstacle_min, obstacle_max, map_id=0, target_spawn_weights=None):
+    def sample_target(key, obstacle_min, obstacle_max, map_id=0, target_spawn_weights=None, base_index=0):
         """Sample allowed interior volume, rejecting buffered solid geometry."""
         target_lower, target_upper, target_volumes = spawn_lower, spawn_upper, spawn_volumes
         if building_bank is not None:
@@ -1236,7 +1253,10 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
         if target_spawn_weights is not None and building_bank is not None:
             # A single dynamic [map, padded box] table is shared by every lane.
             # Map selection happens on device; padding is never spawnable.
-            row = target_spawn_weights[map_id] if target_spawn_weights.ndim == 2 else target_spawn_weights
+            if cell_bases:
+                row = target_spawn_weights[map_id, base_index] if target_spawn_weights.ndim == 3 else target_spawn_weights[base_index]
+            else:
+                row = target_spawn_weights[map_id] if target_spawn_weights.ndim == 2 else target_spawn_weights
             weights = jnp.where(target_volumes > 0, row, 0.0)
 
         def draw(draw_key):
@@ -1359,6 +1379,8 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
         target_spawn_weights: jax.Array | None = None,
         target_agent_budget: jax.Array | None = None,
         target_min_agents: jax.Array | None = None,
+        base_position: jax.Array | None = None,
+        base_index: jax.Array | None = None,
     ):
         """Reset an episode, optionally at one validated external target point.
 
@@ -1386,7 +1408,29 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
             stored_distances = jnp.zeros((0, 0), dtype=jnp.float32)
         if not has_target and target_pos is not None:
             raise ValueError("A coverage episode cannot be reset with a target position.")
-        target = (sample_target(target_key, obstacle_min, obstacle_max, map_id, target_spawn_weights)
+        selected_base_index = jnp.int32(0)
+        selected_base_valid = jnp.bool_(True)
+        if cell_bases:
+            bases = building_bank.get("gc_bases", map_id)
+            eligible_bases = building_bank.get("gc_base_valid", map_id)
+            if target_spawn_weights is not None:
+                rows = target_spawn_weights[map_id] if target_spawn_weights.ndim == 3 else target_spawn_weights
+                eligible_bases &= jnp.any(rows > 0, axis=-1)
+            if base_position is not None:
+                matches = jnp.all(jnp.abs(bases - base_position) <= 1e-5, axis=-1) & eligible_bases
+                selected_base_index = jnp.argmax(matches)
+                selected_base_valid = jnp.any(matches)
+            elif base_index is not None:
+                selected_base_index = jnp.clip(base_index, 0, len(bases) - 1)
+                selected_base_valid = ((base_index >= 0) & (base_index < len(bases))
+                                       & eligible_bases[selected_base_index])
+            else:
+                selected_base_index = jax.random.categorical(jax.random.fold_in(key, 0xBA5E),
+                    jnp.where(eligible_bases, 0., -jnp.inf))
+                selected_base_valid = jnp.any(eligible_bases)
+        elif base_position is not None or base_index is not None:
+            raise ValueError("An explicit base requires discrete random-base mode.")
+        target = (sample_target(target_key, obstacle_min, obstacle_max, map_id, target_spawn_weights, selected_base_index)
                   if has_target and target_pos is None else
                   jnp.asarray(target_pos) if has_target else
                   jnp.zeros(3, dtype=jnp.float32))
@@ -1405,7 +1449,37 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
         pair_attempts = jnp.int32(1)
         target_retries = jnp.int32(0)
         required_agents = jnp.int32(0)
-        if not has_target and randomize_base:
+        if cell_bases:
+            base_pos = building_bank.get("gc_bases", map_id)[selected_base_index]
+            budget = cfg.geometric_agent_budget if target_agent_budget is None else target_agent_budget
+            minimum = jnp.maximum(2, 2 if target_min_agents is None else target_min_agents)
+
+            def classify(point):
+                required, certified = relay_calculator(base_pos, point, map_id)
+                valid = (selected_base_valid & certified & (required >= minimum) & (required <= budget)
+                         & ~target_inside_buffered_solids(point, obstacle_min, obstacle_max))
+                if minimum_geodesic_separation:
+                    margin = geometry.clearance - 1e-4
+                    distance = free_space_distance(building_bank.get("gc_base_starts", map_id)[selected_base_index][None], point[None],
+                        building_bank.get("vertices", map_id), building_bank.get("corner_distances", map_id),
+                        obstacle_min - margin, obstacle_max + margin)[0, 0]
+                    valid &= (distance < 1e6) & (distance >= minimum_geodesic_separation_multiplier * cfg.comm_radius)
+                return valid, required
+
+            valid, required_agents = classify(target)
+            if target_pos is None:
+                def retry(carry):
+                    count, retry_key, _, _, _ = carry
+                    retry_key, draw_key = jax.random.split(retry_key)
+                    point = sample_target(draw_key, obstacle_min, obstacle_max, map_id,
+                                          target_spawn_weights, selected_base_index)
+                    accepted, required = classify(point)
+                    return count + 1, retry_key, point, accepted, required
+                pair_attempts, _, target, valid, required_agents = jax.lax.while_loop(
+                    lambda c: selected_base_valid & ~c[3] & (c[0] < spawn_pair_max_attempts), retry,
+                    (jnp.int32(1), jax.random.fold_in(target_key, 1), target, valid, required_agents))
+            pair_attempts = jnp.where(valid, pair_attempts, jnp.int32(0))
+        elif not has_target and randomize_base:
             solid_min, solid_max = all_solids(obstacle_min, obstacle_max)
             base_boxes = (base_lower, base_upper, base_volumes)
             if building_bank is not None:
@@ -1533,7 +1607,7 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
                     return attempts, skipped_targets + 1, key, base, target, valid, required
 
                 pair_attempts, target_retries, _, base_pos, target, valid, required_agents = jax.lax.while_loop(
-                    lambda carry: ~carry[5], retry_target,
+                    lambda carry: (~carry[5]) & (carry[1] < 128), retry_target,
                     (pair_attempts, jnp.int32(0), pair_key, base_pos, target, valid, required_agents))
             else:
                 pair_attempts, _, base_pos, target, valid, required_agents = sample_pair_for_target(fixed_target, first_key)
@@ -2009,6 +2083,7 @@ def make_env_fns(building: BuildingArrays, cfg: EnvConfig, *, plan_geodesic: boo
 
     # Replay/evaluation prepare persisted layouts through the same geometry path.
     reset.build_roadmap = layout_roadmap
+    reset.building_bank = building_bank
     return reset, step, observations, metrics
 
 
@@ -2173,7 +2248,7 @@ def make_autoreset_fns(
             index = choose_map(map_key)
             fresh = reset(reset_key, map_id=index, target_spawn_weights=target_spawn_weights,
                          target_agent_budget=target_agent_budget, target_min_agents=target_min_agents)
-            if target_min_agents is not None:
+            if target_min_agents is not None or randomize_base:
                 # Some maps have no targets in a reverse curriculum's allowed
                 # group. Retry map selection; never fall back to easier targets.
                 def retry(carry):

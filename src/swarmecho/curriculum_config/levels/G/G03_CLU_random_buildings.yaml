@@ -126,7 +126,7 @@ reward:
   no_movement_termination_penalty: 0.0 # Full signed amount to each active drone at idle failure.
 
 training:
-  total_timesteps: 2400000000 # 8,000 updates of 300,000 environment steps across all curriculum stages.
+  total_timesteps: 2000000000 # Maximum environment steps across all curriculum stages.
   max_wall_seconds: null
   max_training_seconds: null
   num_envs: 6000
@@ -149,13 +149,13 @@ training:
 
   target_spawn_eligibility:
     enabled: true # Startup preparation is independent of success-based adaptive spawning.
-    samples_per_map: 800 # Accepted full-budget targets; shared cached per-cell requirement histograms.
-    minimum_cell_fraction: 0.01 # Retain cells with at least 8 of the 800 accepted probes.
+    samples_per_map: 800 # Static: accepted targets. Random base: total probe budget shared across legal base cells.
+    minimum_cell_fraction: 0.01 # Static: 8/800 probes; random base: fraction of accepted probes for that base.
 
   geo_probe_auxiliary:
     enabled: true # Also enable for policy-only controls, with lambda_target=0 for detached probes.
     observe_prev_path_probe: false # Add this agent's 125 previous-step path probabilities to the actor input.
-    lambda_target: 0.3
+    lambda_target: 0.0
     metric_threshold: 0.8 # Thresholded similarity/exact masks; soft overlap and BCE have no cutoff.
     gradient_diagnostics: true # Existing training.diagnostics_every; one PPO minibatch.
     head:
@@ -173,7 +173,7 @@ training:
   map_pool_path: null # Reuse a compatible PFSS pool, or create one for the current generation/exclusion settings.
   checkpoint_path: null # Every configuration/seed comparison starts from fresh weights.
 
-  randomize_base: false
+  randomize_base: false # True: floor-centred non-stair cells on any storey; class-2+ continuous targets.
   minimum_geodesic_separation: false
   minimum_geodesic_separation_multiplier: 0.5 # Inactive above; if enabled, minimum separation is 7.5 m.
   skip_on_no_pair_found: true

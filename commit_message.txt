@@ -8,3 +8,10 @@ feat: prepare the five-seed relay holding and cleanup study
 - Add an independent private actor memory ablation with observation-conditioned message attention, checkpoint-compatible evaluation and a five-seed 2B-step submission.
 - Prepare a paired five-seed delivery study at 1B steps per run to compare policies with and without private actor memory.
 - Measure validation steps from first direct sighting to receipt at base, alongside delivery rates after sighting, overall and by estimated relay size.
+
+- Restore G03 to a 2-billion-step budget and zero auxiliary policy-loss weight, matching the fetched hold50 cleanup run.
+- Add optional floor-cell random bases with stair/cleanup clearance, cached per-base relay labels, fresh class-2+ targets, and base-aware curriculum support.
+- Freeze random bases alongside validation targets and align upper-storey geodesic rewards with auxiliary path references.
+- Prepare the four-way random-base TarMAC/auxiliary-loss comparison and a local correctness/timing workflow covering sampling, checkpoint cases, and all four training controls.
+- Pin the random-base ablation matrix to the compatible existing G03 cluster pool and use concise paired-run names with documented submission indices and verified local sampling/training results for all four controls.
+- Reduce the random-base ablation matrix to three paired seeds (456801–456803), retaining the forward curriculum for all four variants: 12 runs total.

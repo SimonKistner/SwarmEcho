@@ -562,6 +562,7 @@ class TrainingConfig:
     training_noise: bool = False
     noise_level: float = DEFAULT_ACTION_NOISE_LEVEL
 
+    # Target missions: floor-centred non-stair cells, cached global-candidate labels, minimum class two.
     randomize_base: bool = False
     minimum_geodesic_separation: bool = False
     minimum_geodesic_separation_multiplier: float = 2.0
@@ -1032,8 +1033,8 @@ def load_level(name_or_path: str | Path = DEFAULT_LEVEL_NAME, overrides: list[st
             or not validation.fixed_targets or not training.dynamic_max_geo_distance.enabled):
         raise ValueError("Uniform full-task validation requires one authored map, num_maps=1, "
                          "fixed_targets=true and dynamic_max_geo_distance.enabled=true (solvable targets only).")
-    if validation.enabled and (training.randomize_base or training.minimum_geodesic_separation):
-        raise ValueError("Validation currently requires fixed bases and minimum_geodesic_separation=false.")
+    if validation.enabled and training.minimum_geodesic_separation:
+        raise ValueError("Validation currently requires minimum_geodesic_separation=false.")
     if validation.enabled and (env.success_condition == "coverage" or validation.success_condition == "coverage"):
         raise ValueError("The held-out validation pipeline currently requires a target task.")
     if training.num_maps is not None and not generation.enabled:
@@ -1064,11 +1065,16 @@ def load_level(name_or_path: str | Path = DEFAULT_LEVEL_NAME, overrides: list[st
                 or ev_data.get("num_agents") is not None):
             raise ValueError("Inspection-based curriculum progression requires the filtered stage population "
                              "(inspection_evaluation.dynamic_max_geo_distance=null or true, num_agents=null).")
+    if training.randomize_base and env.success_condition != "coverage":
+        if (not training.dynamic_max_geo_distance.enabled
+                or training.dynamic_max_geo_distance.mode != "global_candidates"
+                or env.num_obstacles or env.geometric_agent_budget < 2):
+            raise ValueError("Random cell bases require global_candidates, static geometry and at least two relay agents.")
     if training.target_spawn_eligibility.enabled:
-        if (not training.dynamic_max_geo_distance.enabled or training.randomize_base
+        if (not training.dynamic_max_geo_distance.enabled
                 or training.minimum_geodesic_separation or env.num_obstacles
                 or env.success_condition == "coverage" or (not generation.enabled and len(map_names or []) != 1)):
-            raise ValueError("Target spawn eligibility requires fixed-base, certified target tasks on random maps or one authored map.")
+            raise ValueError("Target spawn eligibility requires certified target tasks on random maps or one authored map.")
     if training.target_curriculum.mode != "none":
         if (training.adaptive_target_spawn.enabled or training.adaptive_map_sampling.enabled
                 or curriculum.enabled or not training.dynamic_max_geo_distance.enabled

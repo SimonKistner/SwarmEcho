@@ -246,6 +246,8 @@ def _evaluation_env_fns(level: Level):
     )
     if apply_dynamic and level.training.dynamic_max_geo_distance.mode == "global_candidates":
         key += (level.training.dynamic_max_geo_distance,)
+    if level.training.randomize_base and apply_dynamic:
+        key += (level.training.target_spawn_eligibility, level.training.bank_selection_seed)
     if key not in _EVALUATION_ENV_CACHE:
         with init_logging(level.logging.terminal_log_init):
             _EVALUATION_ENV_CACHE[key] = make_env_fns(
@@ -264,6 +266,17 @@ def _evaluation_env_fns(level: Level):
                 delivery_gap_vesting_enabled=level.reward.delivery_gap_vesting_enabled,
                 priveleged_vote_reward=level.reward.priveleged_vote_reward,
             )
+        if level.training.randomize_base and apply_dynamic:
+            from swarmecho.training.random_base_eligibility import RandomBaseEligibility
+            raw_reset, step, observations, metrics = _EVALUATION_ENV_CACHE[key]
+            support = RandomBaseEligibility(level, raw_reset.building_bank)
+            support.prepare(raw_reset, Path(level.logging.log_dir) / "random_base_eval_cache")
+            weights = jnp.asarray(support.tables()[0])
+            def supported_reset(reset_key, **kwargs):
+                kwargs.setdefault("target_spawn_weights", weights)
+                return raw_reset(reset_key, **kwargs)
+            supported_reset.building_bank = raw_reset.building_bank
+            _EVALUATION_ENV_CACHE[key] = supported_reset, step, observations, metrics
         if len(_EVALUATION_ENV_CACHE) > max(8, level.evaluation.random_eval_envs):
             _EVALUATION_ENV_CACHE.popitem(last=False)
     _EVALUATION_ENV_CACHE.move_to_end(key)
@@ -718,7 +731,8 @@ def train(
             try:
                 records = load_records(pool, train_maps,
                     require_corner=bool(metadata["settings"]["roadmap"]["corner_bonus_m"]) and cfg.success_condition != "coverage",
-                    include_target=cfg.success_condition != "coverage")
+                    include_target=cfg.success_condition != "coverage",
+                    random_base_cfg=cfg if training.randomize_base else None)
                 if any(not (pool / "maps" / f"{item['id']}.yaml").is_file()
                        for item in (*train_maps, *eval_maps)):
                     raise FileNotFoundError("A selected building map is missing from the pool.")
@@ -734,7 +748,8 @@ def train(
                 train_maps, eval_maps = select_maps(pool, metadata, training.bank_selection_seed, level.training_map_count, eval_count)
                 records = load_records(pool, train_maps,
                     require_corner=bool(metadata["settings"]["roadmap"]["corner_bonus_m"]) and cfg.success_condition != "coverage",
-                    include_target=cfg.success_condition != "coverage")
+                    include_target=cfg.success_condition != "coverage",
+                    random_base_cfg=cfg if training.randomize_base else None)
                 if any(not (pool / "maps" / f"{item['id']}.yaml").is_file()
                        for item in (*train_maps, *eval_maps)):
                     raise FileNotFoundError("A selected building map is missing from the replacement pool.")
@@ -952,7 +967,7 @@ def train(
         init_log("Preparing shared reward-reference path labels for auxiliary supervision...")
         labels = PathLabels(geo_paths or level.map_paths,cfg,buildings=adaptive_spawn_buildings,
             records=geo_records,directory=destination/"geo_probe_auxiliary",
-            grid_shape=training.geo_probe_auxiliary.grid_shape)
+            grid_shape=training.geo_probe_auxiliary.grid_shape, randomize_base=training.randomize_base)
         geo_data = AuxiliaryData(training.geo_probe_auxiliary,training.seed,labels)
         trainer.auxiliary_data = geo_data
         del geo_records
@@ -979,6 +994,15 @@ def train(
         mask_inactive=True,
         host_minibatches=training.optimizer_microbatches > 1,
     )
+    if training.randomize_base and training.target_spawn_eligibility.enabled:
+        from swarmecho.training.target_spawn_eligibility import make_target_eligibility
+        target_eligibility = make_target_eligibility(level, building_bank, map_identities=map_identities)
+        target_eligibility.prepare(reset, target_eligibility_cache,
+            checkpoint=resume_from if resume_from and training.ckpt_loading_mode == "resume" else None, log=init_log)
+        target_eligibility.save(destination)
+        weights, cdf, _ = target_eligibility.tables()
+        target_spawn_weights = jnp.asarray(weights if building_bank is not None else weights[0])
+        map_sampling_cdf = jnp.asarray(cdf) if resample_maps else None
     init_log("Optimizer and buffer prepared. Initial batched environment reset...")
     keys = jax.random.split(jax.random.PRNGKey(training.seed + 1), training.num_envs)
     if training.randomize_base or training.minimum_geodesic_separation or training.dynamic_max_geo_distance.enabled or building_bank is not None:
@@ -993,10 +1017,14 @@ def train(
                         if resample_maps else balanced_map_ids(training.num_envs, bank_map_count))
             padded_ids = np.pad(lane_ids, (0, reset_padded_count - training.num_envs), mode="edge")
             ids = jnp.asarray(padded_ids).reshape(reset_batch_count, reset_batch_size)
+            if training.randomize_base and map_sampling_cdf is not None:
+                ids = jnp.minimum(jnp.searchsorted(map_sampling_cdf,
+                    jax.vmap(jax.vmap(lambda k: jax.random.uniform(jax.random.fold_in(k, 19), ())))(reset_keys),
+                    side="right"), bank_map_count - 1)
             reset_batches = jax.lax.map(lambda pair: jax.vmap(lambda key, index: reset(
                 key, map_id=index, **({"target_spawn_weights": target_spawn_weights}
-                                      if adaptive_spawn is not None else {})))(*pair), (reset_keys, ids))
-        elif adaptive_spawn is not None:
+                                      if target_spawn_weights is not None else {})))(*pair), (reset_keys, ids))
+        elif target_spawn_weights is not None:
             reset_batches = jax.lax.map(jax.vmap(lambda key: reset(key, target_spawn_weights=target_spawn_weights)), reset_keys)
         else:
             reset_batches = jax.lax.map(jax.vmap(reset), reset_keys)
@@ -1028,9 +1056,9 @@ def train(
 
     if training.randomize_base or training.minimum_geodesic_separation or training.dynamic_max_geo_distance.enabled:
         check_spawn_pairs(states.spawn_pair_attempts)
-    if training.target_spawn_eligibility.enabled:
-        from swarmecho.training.target_spawn_eligibility import TargetSpawnEligibility
-        target_eligibility = TargetSpawnEligibility(level, building_bank, map_identities=map_identities)
+    if training.target_spawn_eligibility.enabled and target_eligibility is None:
+        from swarmecho.training.target_spawn_eligibility import make_target_eligibility
+        target_eligibility = make_target_eligibility(level, building_bank, map_identities=map_identities)
         target_eligibility.prepare(reset, target_eligibility_cache,
             checkpoint=resume_from if resume_from and training.ckpt_loading_mode == "resume" else None,
             log=init_log)
@@ -2706,6 +2734,7 @@ def _run_parallel_evaluation_jit(
     case_map_ids: jax.Array | None = None,
     case_keys: jax.Array | None = None,
     case_targets: jax.Array | None = None,
+    case_bases: jax.Array | None = None,
     return_population: bool = False,
     return_required_agents: bool = False,
     return_useless_agents: bool = False,
@@ -2729,9 +2758,10 @@ def _run_parallel_evaluation_jit(
     num_agents = cfg.num_agents
     comm_cadence = int(model.memory_comm_every_k_steps)
 
-    def run_single_environment(env_key, env_action_noise_key, case_map_id=None, case_target=None):
+    def run_single_environment(env_key, env_action_noise_key, case_map_id=None, case_target=None, case_base=None):
         if case_map_id is not None:
-            state = reset(env_key, map_id=case_map_id, target_pos=case_target)
+            state = reset(env_key, map_id=case_map_id, target_pos=case_target,
+                          **({"base_position": case_base} if case_base is not None else {}))
         elif fixed_layout:
             state = reset(env_key, obstacle_min=fixed_obstacle_min, obstacle_max=fixed_obstacle_max,
                           stored_vertices=fixed_roadmap_vertices, stored_distances=fixed_roadmap_distances)
@@ -3006,7 +3036,11 @@ def _run_parallel_evaluation_jit(
             metrics = (*metrics,final_carry[-2],jnp.isfinite(final_carry[-1]))
         return (*metrics, action_history) if capture_actions else metrics
 
-    if case_map_ids is None:
+    if case_bases is not None:
+        if case_map_ids is None or case_targets is None:
+            raise ValueError("Frozen bases require map IDs and targets.")
+        batched = jax.vmap(run_single_environment)(env_keys, env_action_noise_keys, case_map_ids, case_targets, case_bases)
+    elif case_map_ids is None:
         batched = jax.vmap(run_single_environment)(env_keys, env_action_noise_keys)
     elif case_targets is None:
         batched = jax.vmap(run_single_environment)(env_keys, env_action_noise_keys, case_map_ids)

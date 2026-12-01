@@ -213,3 +213,10 @@ class TargetSpawnEligibility:
         for index, row in enumerate(saved["maps"]):
             self._load_map(index, row)
         self._tables.clear()
+
+
+def make_target_eligibility(level, bank=None, *, map_identities=None):
+    if level.training.randomize_base:
+        from swarmecho.training.random_base_eligibility import RandomBaseEligibility
+        return RandomBaseEligibility(level, bank, map_identities=map_identities)
+    return TargetSpawnEligibility(level, bank, map_identities=map_identities)

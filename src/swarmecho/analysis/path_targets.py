@@ -77,7 +77,12 @@ def visible(start, ends, lower, upper):
 
 
 class ReferencePlanner:
-    def __init__(self, building, cfg, record_path=None, graph=None, *, grid_shape=DEFAULT_PATH_GRID_SHAPE):
+    def __init__(self, building, cfg, record_path=None, graph=None, *, grid_shape=DEFAULT_PATH_GRID_SHAPE, randomize_base=False):
+        self.randomize_base = randomize_base
+        self.cfg = cfg
+        self.world_size = np.asarray(building.world_size_m)
+        self.world_lower = np.asarray([building.wall_thickness_m / 2 + cfg.drone_radius] * 2
+                                      + [building.tile_thickness_m / 2 + cfg.drone_radius])
         from swarmecho.env.roadmap_cpu import building_roadmap, RoadmapArrays
         if graph is not None:
             self.graph = graph
@@ -108,6 +113,10 @@ class ReferencePlanner:
         base, target = np.asarray(base), np.asarray(target)
         rotation, anchor = canonical_frame(self.lower, self.upper, self.cells,
                                             self.cell_size, base, target)
+        if self.randomize_base:
+            from swarmecho.env.relay_candidates import start_position
+            base = start_position(base, self.world_lower, self.world_size - self.world_lower,
+                                  self.lower, self.upper, self.cfg)
         vertices = np.asarray(self.graph.vertices)
         transformed = np.round(transform(vertices, rotation, anchor), 6)
         base_visible = visible(base, vertices, self.plan_lower, self.plan_upper)
