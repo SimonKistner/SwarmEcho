@@ -22,7 +22,7 @@ env:
 
   max_steps: 700
   success_condition: chain_held_and_cleand_up # Hold the chain and decommission all active non-contributors.
-  hold_chain_for: 30
+  hold_chain_for: 50
 
   observe_chain_contributor: true
   observe_decommission_zone: true # Own membership in the valid decommission sphere (1 inside, 0 outside).
@@ -81,9 +81,9 @@ reward:
   closed_gap_reward_per_meter: 0.2 # Recurring per credited closed metre each step; local soft shares remain.
 
 training:
-  total_timesteps: 1000000000 # Maximum environment steps across the run.
+  total_timesteps: 2000000000 # Maximum environment steps across the run.
   max_wall_seconds: null # Setup/pool preparation does not consume the learning-comparison budget.
-  max_training_seconds: 86400 # 24 hours of training after setup.
+  max_training_seconds: null # No training-time limit; match the fetched hold50 cleanup run.
   num_envs: 6000
   num_maps: 3600 # Persistent training maps: 90% of the 4000-map dataset.
   oom_recovery:
@@ -106,7 +106,7 @@ training:
     minimum_cell_fraction: 0.01 # Retain cells with at least 8 of the 800 accepted probes.
 
   geo_probe_auxiliary:
-    lambda_target: 0.3
+    lambda_target: 0.0
     metric_threshold: 0.8 # Thresholded similarity/exact masks; soft overlap and BCE have no cutoff.
     gradient_diagnostics: true # Existing training.diagnostics_every; one PPO minibatch.
     head:
@@ -155,7 +155,7 @@ network:
   tarmac_val_dim: 64
 
 inspection_evaluation:
-  success_condition: chain_held # Measure chain holding independently of training's surplus cleanup.
+  success_condition: chain_held_and_cleand_up # Match training: hold the chain and finish surplus cleanup.
   seed: 456789 # Freeze inspection reset cases while training.seed varies.
   num_agents: null # Use the training agent cap in every eval/replay.
   target_sampling: independent # Inspection stays independent of the training curriculum.
@@ -189,13 +189,13 @@ logging:
 
 validation:
   early_stopping:
-    enabled: true
+    enabled: false
     success_rate: 0.99 # Full-task stopping; target_curriculum has its own 75% group gate.
     final_success_rate: 0.99 # Full-task validation threshold, independent of the virtual budget.
     min_success_length_reduction: null # Success alone controls progression.
     hold_evals: 1 # Consecutive qualifying validation passes.
   enabled: true
-  success_condition: chain_held # Full-task validation does not require surplus cleanup.
+  success_condition: chain_held_and_cleand_up # Full-task validation requires chain holding and surplus cleanup.
 
   # Validation maps and episodes.
   num_maps: 400

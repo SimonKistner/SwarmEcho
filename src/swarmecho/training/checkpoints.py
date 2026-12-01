@@ -11,6 +11,10 @@ from swarmecho.core.terminal import terminal_print, display_path
 from typing import Any
 
 from swarmecho.core.config import DEFAULT_PATH_GRID_SHAPE
+# LEGACY ADAPTER - TODO(full-release): remove zero-vote migration imports/hooks.
+from swarmecho.training.checkpoint_migrations import (
+    LegacyZeroVoteInput, legacy_zero_vote_input, restore_checkpoint_state,
+)
 
 
 _DEFAULT_GEO_PATH_GRID = "x".join(map(str, DEFAULT_PATH_GRID_SHAPE))
@@ -37,8 +41,8 @@ def _canonical_contract_names(contract):
     return contract
 
 
-def validate_checkpoint_contract(model: Any, path: Path) -> None:
-    """Reject incompatible value units/input meanings before restoring tensors."""
+def validate_checkpoint_contract(model: Any, path: Path) -> LegacyZeroVoteInput | None:
+    """Reject incompatible semantics and return any proven zero-input migration."""
     if not hasattr(model, "checkpoint_contract"):
         return
     expected = _canonical_contract_names(model.checkpoint_contract)
@@ -147,8 +151,16 @@ def validate_checkpoint_contract(model: Any, path: Path) -> None:
         "geo_path_grid",
         *[name for name in expected if name.startswith("observe_")],
     }
-    if actual["vote_observation_slot"] and not expected.get("vote_observation_slot", False):
-        raise ValueError("Checkpoint has a retired vote observation input. Convert its input weights or use the original revision.")
+    # LEGACY ADAPTER - TODO(full-release): remove this historical input adaptation
+    # and dormant-protocol normalization; retain strict contract comparisons.
+    migration = legacy_zero_vote_input(actual, expected)
+    if migration is not None:
+        actual["vote_observation_slot"] = False
+        actual["obs_dim"] -= 1
+    for contract in (actual, expected):
+        # A dormant protocol has no semantics once the constant-zero slot is gone.
+        if not contract["recruitment_enabled"] and not contract["vote_observation_slot"]:
+            contract["vote_protocol"] = None
     critical.intersection_update(expected)
     mismatches = [f"{name}: checkpoint={actual.get(name)!r}, level={expected[name]!r}"
                   for name in sorted(critical) if actual.get(name) != expected[name]]
@@ -158,25 +170,29 @@ def validate_checkpoint_contract(model: Any, path: Path) -> None:
     if changed:
         warnings.warn("Checkpoint loaded with changed training behavior: " + ", ".join(changed),
                       stacklevel=2)
+    return migration
 
 
 def restore_model_checkpoint(model: Any, checkpoint_path: str | Path) -> Path:
     """Restore model weights from one Orbax checkpoint directory."""
     from flax import nnx
-    import orbax.checkpoint as ocp
 
     path = Path(str(checkpoint_path).replace("\\", "/")).absolute()
     if not path.exists():
         raise FileNotFoundError(f"Checkpoint not found: {path}")
-    validate_checkpoint_contract(model, path)
+    migration = validate_checkpoint_contract(model, path)
 
     _, empty_state = nnx.split(model)
-    checkpointer = ocp.Checkpointer(ocp.StandardCheckpointHandler())
-    restored_state = checkpointer.restore(
-        str(path),
-        args=ocp.args.StandardRestore(empty_state),
-    )
+    # LEGACY ADAPTER - TODO(full-release): restore directly with StandardRestore
+    # again, and remove the migration return value and adaptation log below.
+    restored_state = restore_checkpoint_state(path, empty_state, migration)
     nnx.update(model, restored_state)
+    if migration is not None:
+        terminal_print(
+            f"[checkpoint] Adapted legacy constant-zero vote input in memory: "
+            f"{migration.old_obs_dim} -> {migration.old_obs_dim - 1} inputs "
+            f"(index {migration.index}); source unchanged: {display_path(path)}"
+        )
     return path
 
 

@@ -75,19 +75,25 @@ def test_g03_preset_loads_current_training_and_validation_mechanisms():
     assert path_grid_shape([level.building]) == (5, 5, 5)
 
 
-def test_checkpoint_with_removed_vote_input_reports_incompatibility(tmp_path):
+def test_checkpoint_with_removed_zero_vote_input_selects_migration(tmp_path):
+    # LEGACY ADAPTER - TODO(full-release): retire with zero-vote checkpoint support.
     current = {"format": 1, "adaptive_size": True, "recruitment_enabled": False,
                "obs_dim": 140, "vote_observation_slot": False,
                "wall_sensing_ray_max_distance": 5., "value_normalization": "running"}
     model = SimpleNamespace(checkpoint_contract=tuple(current.items()))
     path = tmp_path / "training_contract.json"
     path.write_text(json.dumps(current), encoding="utf-8")
-    validate_checkpoint_contract(model, tmp_path)
+    assert validate_checkpoint_contract(model, tmp_path) is None
 
     old = {**current, "obs_dim": 141}
     old.pop("vote_observation_slot")
     path.write_text(json.dumps(old), encoding="utf-8")
-    with pytest.raises(ValueError, match="retired vote observation input"):
+    migration = validate_checkpoint_contract(model, tmp_path)
+    assert migration.old_obs_dim == 141 and migration.index == 6
+
+    old["recruitment_enabled"] = True
+    path.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot be proven zero"):
         validate_checkpoint_contract(model, tmp_path)
 
 

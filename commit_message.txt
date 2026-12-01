@@ -12,3 +12,5 @@ Pin CLU G03 to the winning training recipe
 
 - Rename baseline radar, delivery/relay rewards, base-target connectivity, decommissioning, target budgets and inspection counts. Move stopping settings under validation and retain historical config/checkpoint/replay readers.
 - Remove the generic decommission reward and surplus-at-success penalties while preserving G03 cleanup-training rewards.
+- Automatically adapt historical constant-zero vote inputs and matching Adam moments during checkpoint loading, preserving source files and strict compatibility checks. Mark the adapters and loading hooks for removal at full release.
+- Align current G03 with the fetched hold50 cleanup run: 50-step holding, zero auxiliary policy weight, two-billion-step budget without a time cap, cleanup-based evaluation, and disabled early stopping; retain the current seed.

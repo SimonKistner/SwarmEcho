@@ -135,7 +135,10 @@ def save_optimizer(trainer, directory):
 
 
 def restore_optimizer(trainer, directory):
-    import orbax.checkpoint as ocp
+    # LEGACY ADAPTER - TODO(full-release): remove zero-vote migration and restore
+    # optimizer state directly with StandardRestore again.
+    from swarmecho.training.checkpoints import validate_checkpoint_contract
+    from swarmecho.training.checkpoint_migrations import restore_checkpoint_state
     path = Path(directory).absolute()/"optimizer_state"
     if not path.is_dir():
         if trainer.has_auxiliary:
@@ -144,7 +147,8 @@ def restore_optimizer(trainer, directory):
     states = {"policy":nnx.state(trainer.optimizer)}
     if trainer.head_optimizer is not None:
         states["head"] = nnx.state(trainer.head_optimizer)
-    restored = ocp.Checkpointer(ocp.StandardCheckpointHandler()).restore(str(path),args=ocp.args.StandardRestore(states))
+    migration = validate_checkpoint_contract(trainer.model, path.parent)
+    restored = restore_checkpoint_state(path, states, migration, optimizer=True)
     nnx.update(trainer.optimizer,restored["policy"])
     if trainer.head_optimizer is not None:
         nnx.update(trainer.head_optimizer,restored["head"])
