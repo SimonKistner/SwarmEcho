@@ -14,4 +14,4 @@ The maintained building compiler, roadmap and global relay estimator are explain
 
 These alternatives affected target distributions and cached preparation. Historical results need their original geometry, clearance and feasibility settings. A common map filename alone cannot establish equal target difficulty.
 
-Randomized bases, authored-map training, directly generated buildings and compiled-bank selection remain supported. Their constraints are described in the current references. In particular, removing minimum separation leaves the [randomized-base target-distribution issue](../02_environment_and_physics.md#target-placement-and-base-positions) to be handled when designing that experiment.
+G03 samples a legal floor-cell base and a continuous target whose estimated relay requirement is two to seven drones. The legacy fixed-base mode reads the base and any target exclusions from the map for older experiments. [Current placement rules](../02_environment_and_physics.md#target-placement-and-base-positions)

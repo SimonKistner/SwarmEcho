@@ -214,6 +214,7 @@ def save_eval_info_csv(
     delivered: Any = None,
     visually_found: Any = None,
     *,
+    record_base_positions: bool = False,
     stage_rates: dict[str, Any] | None = None,
     final_chain_lengths: Any = None,
     obstacle_min: Any = None,
@@ -341,13 +342,19 @@ def save_eval_info_csv(
     with path.open("w", newline="") as csv_file:
         writer = csv.writer(csv_file)
         coordinates = ["x", "y", "z"]
+        base_columns = ["base_x", "base_y", "base_z"] if record_base_positions else []
+
+        def base_values(index):
+            return tuple(f"{value:.9g}" for value in bases[index]) if record_base_positions else ()
+
         if robust_rates is None:
-            writer.writerow([*coordinates, "stage", "distance_to_base", "final_chain_length", *obstacle_columns])
+            writer.writerow([*coordinates, "stage", "distance_to_base", "final_chain_length", *base_columns, *obstacle_columns])
             writer.writerows(
                 # Nine significant digits round-trip float32 coordinates while
                 # avoiding the precision loss that made manual replays diverge.
                 tuple(f"{float(coordinate):.9g}" for coordinate in target)
                 + (stage, f"{distance:.6f}", f"{chain_lengths[index]:.6f}")
+                + base_values(index)
                 + obstacle_values(index)
                 for index, (target, stage, distance) in enumerate(zip(targets, stages, distances))
             )
@@ -361,6 +368,7 @@ def save_eval_info_csv(
                     "chain_success_rate",
                     "distance_to_base",
                     "final_chain_length",
+                    *base_columns,
                     *obstacle_columns,
                 ]
             )
@@ -373,6 +381,7 @@ def save_eval_info_csv(
                     f"{distance:.6f}",
                     f"{chain_lengths[index]:.6f}",
                 )
+                + base_values(index)
                 + obstacle_values(index)
                 for index, (target, visual_rate, delivered_rate, chain_rate, distance) in enumerate(zip(
                     targets,
@@ -390,6 +399,7 @@ def load_eval_info_csv(path: str | Path) -> dict[str, np.ndarray]:
     """Load one canonical evaluation CSV for artifact filtering or analysis."""
     path = Path(path)
     positions: list[tuple[float, ...]] = []
+    base_positions: list[tuple[float, ...]] = []
     stages: list[str] = []
     chain_success_rates: list[float] = []
     found_and_delivered_rates: list[float] = []
@@ -408,6 +418,10 @@ def load_eval_info_csv(path: str | Path) -> dict[str, np.ndarray]:
             "chain_success_rate",
         }
         has_legacy_stage = "stage" in fields
+        base_columns = ("base_x", "base_y", "base_z")
+        has_bases = set(base_columns).issubset(fields)
+        if not has_bases and fields.intersection(base_columns):
+            raise ValueError(f"Incomplete base coordinates in evaluation CSV: {path}")
         has_rates = rate_required.issubset(fields)
         obstacle_indices = sorted({
             int(match.group(1))
@@ -442,6 +456,8 @@ def load_eval_info_csv(path: str | Path) -> dict[str, np.ndarray]:
                 visual_rate = float(stage != "not_found")
             point = (float(row["x"]), float(row["y"]), float(row["z"]))
             positions.append(point)
+            if has_bases:
+                base_positions.append(tuple(float(row[key]) for key in base_columns))
             stages.append(stage)
             chain_success_rates.append(chain_rate)
             found_and_delivered_rates.append(delivered_rate)
@@ -471,6 +487,7 @@ def load_eval_info_csv(path: str | Path) -> dict[str, np.ndarray]:
         obstacle_max_array = np.empty((len(positions), 0, 3), dtype=np.float32)
 
     return {
+        **({"base_positions": np.asarray(base_positions, dtype=np.float32).reshape(-1, 3)} if has_bases else {}),
         "positions": np.asarray(positions, dtype=np.float32).reshape(
             (-1, 3)
         ),

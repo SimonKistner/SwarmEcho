@@ -10,6 +10,8 @@
     456793
   ],
   "overrides": [
+    "training.randomize_base=false",
+    "training.geo_probe_auxiliary.lambda_target=0.3",
     "training.seed_map_pool=true",
     "training.map_selection_seed=null"
   ],

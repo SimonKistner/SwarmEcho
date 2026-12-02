@@ -66,6 +66,9 @@ def test_g03_preset_loads_current_training_and_validation_mechanisms():
 
     assert level.training.checkpoint_path is None
     assert level.training.map_pool_path is None
+    assert level.training.randomize_base
+    assert level.training.seed == 456802
+    assert level.training.bank_selection_seed == level.validation.seed == level.evaluation.seed == 456789
     assert level.training.forward_target_curriculum.enabled
     assert level.training.adaptive_target_spawn.plateau_warning_enabled
     assert level.training.geo_probe_auxiliary.lambda_target == 0.3
@@ -189,6 +192,11 @@ def test_renames_preserve_the_existing_g03_validation_identity(tmp_path):
     from swarmecho.training.validation import ValidationRunner
 
     source, data = _preset_data()
+    # This identity belongs to the historical fixed-base, 30-step validation task.
+    data["training"]["randomize_base"] = False
+    data["env"]["hold_chain_for"] = 30
+    data["validation"]["success_condition"] = "chain_held"
+    data["validation"]["early_stopping"]["enabled"] = True
     level = load_level(source, config_data=data)
     paths = (Path("src/swarmecho/curriculum_config/maps/custom_maps/open_cuboid.yaml"),)
     level = replace(level, validation=replace(level.validation, num_maps=1), map_paths=paths)
@@ -235,6 +243,7 @@ def test_frozen_eligibility_migrates_only_matching_checkpoint_settings(tmp_path)
     from swarmecho.training.target_spawn_eligibility import TargetSpawnEligibility
 
     source, data = _preset_data()
+    data["training"]["randomize_base"] = False
     level = load_level(source, config_data=data)
     support = TargetSpawnEligibility(level)
     for histogram in support.histograms:

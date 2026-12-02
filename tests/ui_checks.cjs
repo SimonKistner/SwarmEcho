@@ -2,6 +2,47 @@
 
 // Opt-in browser checks. Run with node --test tests/ui_checks.cjs.
 
+{
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const {runInNewContext} = require('node:vm');
+
+test('thesis decommission pies follow recorded steps, including the removal frame when seeking', () => {
+    const source = readFileSync(join(__dirname, '../src/swarmecho/thesis_inspector/inspector.py'), 'utf8');
+    const D = {
+        manifest: {decommissioning: {enabled: true, decommission_hold_steps: 3}},
+        adapt_dwell: [[1], [0], [1], [2], [0], [0]],
+        adapt_decommissioned: [[false], [false], [false], [false], [true], [false]],
+        active: [[true], [true], [true], [true], [false], [false]],
+        position: [[[1,0,0]], [[2,0,0]], [[3,0,0]], [[4,0,0]], [[0,0,0]], [[0,0,0]]],
+    };
+    const frameFunctions = ['droneDecommissionProgress', 'droneSceneAnnotations'].map(name => {
+        const start = source.indexOf('function ' + name + '(');
+        return source.slice(start, source.indexOf('\n}', start) + 2);
+    }).join('\n');
+    const render = runInNewContext(frameFunctions + '\ndroneSceneAnnotations', {
+        D, droneAnnotationPlacement: (_f, _i, position) => position,
+    });
+    const annotations = (f, labels=false) => render(f, D.position[f], D.active[f], labels, 16);
+    const fill = f => annotations(f).find(a => a.name === 'drone-dwell-0');
+    assert.equal(annotations(3).length, 1);
+    assert.ok(annotations(3, true).some(a => a.name === 'drone-name-0'));
+    assert.equal(fill(3).width, 16);
+    assert.equal(fill(5), undefined);
+    assert.equal(fill(4).text, '3/3');
+    assert.equal(fill(4).x, D.position[3][0][0]);
+    assert.equal(fill(3).text, '2/3');
+    assert.equal(fill(2).text, '1/3');
+    assert.equal(fill(1), undefined);
+    assert.equal(fill(0).text, '1/3');
+    delete D.adapt_dwell;
+    delete D.adapt_decommissioned;
+    assert.equal(fill(0), undefined);
+});
+}
+
 // inspector_adapt_size
 {
 const {readFileSync} = require('node:fs');

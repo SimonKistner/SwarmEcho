@@ -214,6 +214,8 @@ def _compile_one(index, child_seed, expected_hash, settings, cfg, plan, folder,
     graph = building_roadmap(building, cfg, plan=plan)
     if plan and (not len(graph.vertices) or np.any(graph.distances[0] >= 1e6)):
         raise ValueError(f"Generated map {index} has a disconnected planning graph (seed {child_seed}).")
+    # TODO(low priority): retire the saved static base and no-spawn zones in a future
+    # bank format once legacy fixed-base maps and checkpoints can be migrated.
     target = target_spawn_boxes(building, cfg)
     base = target_spawn_boxes(building, cfg, include_excluded=True)
     record = {
@@ -471,7 +473,7 @@ def select_maps(folder, metadata, seed, training_count, evaluation_count=0):
     return choices[:training_count], choices[training_count:]
 
 
-def load_records(folder, choices):
+def load_records(folder, choices, *, random_base_cfg=None):
     """Read only selected maps; values retain their natural, unpadded shapes."""
     maps = []
     for item in choices:
@@ -497,6 +499,11 @@ def load_records(folder, choices):
                 or record["solid_min"].ndim != 2 or record["solid_min"].shape[1] != 3
                 or record["base_position"].shape != (3,)):
             raise ValueError(f"Invalid roadmap array shape in {source}")
+        if random_base_cfg is not None:
+            from swarmecho.env.buildings import load_building
+            from swarmecho.env.random_bases import prepare_random_base_record
+            record = prepare_random_base_record(
+                record, load_building(folder / "maps" / f"{item['id']}.yaml"), random_base_cfg)
         maps.append(record)
     return maps
 

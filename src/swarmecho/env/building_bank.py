@@ -17,7 +17,8 @@ def _relay_bank_key(records, cfg, extras=()):
     digest = hashlib.sha256()
     settings = (cfg.drone_radius, cfg.obstacle_planning_clearance_m, "full",
                 cfg.roadmap_node_density, cfg.roadmap_merge_wall_end_nodes,
-                cfg.target_wall_buffer_fraction, cfg.coverage_voxel_size, cfg.success_condition, extras)
+                cfg.target_wall_buffer_fraction, cfg.coverage_voxel_size, cfg.success_condition,
+                cfg.decommissioning.enabled, cfg.decommissioning.decommission_radius_m, extras)
     digest.update(repr(settings).encode())
     for record in records:
         values = record.items() if isinstance(record, dict) else ((f.name, getattr(record, f.name)) for f in fields(record))
@@ -85,11 +86,14 @@ def prepare_bank(buildings, cfg, *, plan, dynamic_max_geo_distance=False,
         record = dict(solid_min=graph.solid_min, solid_max=graph.solid_max,
                       base_position=building.base_position_m, world_size=building.world_size_m)
         record.update(vertices=graph.vertices, distances=graph.distances)
-        boxes_to_store = [("base", base)]
-        boxes_to_store.append(("target", target_spawn_boxes(building, cfg)))
+        target = base if randomize_base else target_spawn_boxes(building, cfg)
+        boxes_to_store = (("base", base), ("target", target))
         for prefix, boxes in boxes_to_store:
             for suffix, value in zip(("lower", "upper", "volumes"), boxes):
                 record[f"{prefix}_{suffix}"] = np.asarray(value)
+        if randomize_base:
+            from swarmecho.env.random_bases import prepare_random_base_record
+            record = prepare_random_base_record(record, building, cfg)
         if dynamic_max_geo_distance:
             from swarmecho.env.relay import prepare_record
             record = prepare_record(record, cfg, building, options=relay_options,
@@ -112,6 +116,8 @@ def prepare_bank_from_records(maps, first, cfg, *, interiors=None, dynamic_max_g
     if not maps:
         raise ValueError("A training map bank must contain at least one map.")
     maps = [dict(record, world_size=record.get("world_size", first.world_size_m)) for record in maps]
+    if randomize_base and any("gc_bases" not in record for record in maps):
+        raise ValueError("Random-base records need per-map cell geometry; use load_records(random_base_cfg=cfg).")
     relay_options = relay_options or DynamicMaxGeoDistanceConfig()
     cache_key = None
     if dynamic_max_geo_distance:
@@ -165,8 +171,8 @@ def prepare_bank_from_records(maps, first, cfg, *, interiors=None, dynamic_max_g
         dtype = np.int32 if key in {"relay_predecessors", "relay_nodes", "relay_edges", "relay_edge_count", "relay_opening_count"} else np.float32
         if key.startswith("gc_"):
             dtype = maps[0][key].dtype
-            fill = (1e6 if key in {"gc_points", "gc_hops"}
-                    else -2 if key == "gc_parents" else 0)
+            fill = (1e6 if key in {"gc_points", "gc_hops", "gc_base_hops"}
+                    else -2 if key in {"gc_parents", "gc_base_parents"} else 0)
         value = np.full((len(maps),) + shape, fill, dtype=dtype)
         for i, record in enumerate(maps):
             value[(i,) + tuple(slice(0, n) for n in record[key].shape)] = record[key]
@@ -175,7 +181,7 @@ def prepare_bank_from_records(maps, first, cfg, *, interiors=None, dynamic_max_g
     if "gc_points" in arrays:
         log(f"Global relay bank: candidates {arrays['gc_points'].shape}; "
             f"{sum(a.nbytes for k, a in arrays.items() if k.startswith('gc_')) / 2**20:.1f} MiB "
-            f"({'randomized-base graphs' if 'gc_radio' in arrays else 'fixed-base hop labels'})")
+            f"({'cached cell-base labels' if 'gc_base_hops' in arrays else 'fixed-base hop labels'})")
     log(f"Map bank immutable arrays: {total / 2**20:.1f} MiB; solids {arrays['solid_min'].shape}"
         + (f", roadmaps {arrays['distances'].shape}" if "distances" in arrays else ", targetless"))
     # Transfer once. These are closed-over device arrays, never rollout leaves.

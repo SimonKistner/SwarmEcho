@@ -140,6 +140,7 @@ def build_model(level: Level, hidden_dim: int | None = None, *, checkpoint=None)
         "communication_clock": "episode",
         "inactive_agents": "excluded",
         "relay_estimator": json.dumps(_global_relay_identity(level.training.dynamic_max_geo_distance), sort_keys=True),
+        **({"random_cell_bases": True} if level.training.randomize_base else {}),
         "visually_gated_target_displacement_scale_m": (
             cfg.visual_radius if cfg.observe_visually_gated_target_displacement else None
         ),
@@ -178,16 +179,24 @@ def _global_relay_identity(options):
     return settings(options)
 
 
-def _validate_relay_resume(training, checkpoint):
-    if not checkpoint or training.ckpt_loading_mode != "resume":
-        return
+def _checkpoint_sampling_matches(training, checkpoint):
+    """Check strict resume contracts and decide whether a branch can inherit its curriculum."""
+    if not checkpoint:
+        return False
     source = Path(str(checkpoint).replace("\\", "/")) / "training_contract.json"
-    actual = json.loads(source.read_text()).get("relay_estimator") if source.is_file() else None
+    contract = json.loads(source.read_text()) if source.is_file() else {}
+    same_base_mode = contract.get("random_cell_bases", False) == training.randomize_base
+    if training.ckpt_loading_mode != "resume":
+        return same_base_mode
+    if not same_base_mode:
+        raise ValueError("The base sampling mode changed. Choose a new run or branch from the checkpoint.")
+    actual = contract.get("relay_estimator")
     options = training.dynamic_max_geo_distance
     expected = json.dumps(_global_relay_identity(options), sort_keys=True)
     if actual != expected:
         raise ValueError("Relay estimator mode, resolution or implementation changed. Use ckpt_loading_mode=branch "
                          "and a new run name to retain weights with fresh adaptive support and statistics.")
+    return True
 
 
 def _evaluation_env_fns(level: Level):
@@ -209,15 +218,24 @@ def _evaluation_env_fns(level: Level):
         level.training.spawn_pair_max_attempts,
         level.training.dynamic_max_geo_distance,
     )
+    if level.training.randomize_base:
+        key += (level.training.target_spawn_eligibility, level.training.bank_selection_seed)
     if key not in _EVALUATION_ENV_CACHE:
         with init_logging(level.logging.terminal_log_init):
-            _EVALUATION_ENV_CACHE[key] = make_env_fns(
+            functions = make_env_fns(
                 level.building, level.env, plan_geodesic=True,
                 dynamic_max_geo_distance=True,
                 relay_options=level.training.dynamic_max_geo_distance,
                 randomize_base=level.training.randomize_base,
                 spawn_pair_max_attempts=level.training.spawn_pair_max_attempts,
             )
+        if level.training.randomize_base:
+            from swarmecho.training.random_base_eligibility import RandomBaseEligibility
+            reset, step, observations, metrics = functions
+            support = RandomBaseEligibility(level, reset.building_bank)
+            support.prepare(reset, Path(level.logging.log_dir) / "random_base_eval_cache")
+            functions = support.full_task_reset(reset), step, observations, metrics
+        _EVALUATION_ENV_CACHE[key] = functions
         if len(_EVALUATION_ENV_CACHE) > max(8, level.evaluation.inspection_maps or 5):
             _EVALUATION_ENV_CACHE.popitem(last=False)
     _EVALUATION_ENV_CACHE.move_to_end(key)
@@ -642,7 +660,7 @@ def train(
             if len(set(selected_ids)) != len(selected_ids):
                 raise ValueError("Training and validation or inspection map selections must contain distinct, disjoint map IDs.")
             try:
-                records = load_records(pool, train_maps)
+                records = load_records(pool, train_maps, random_base_cfg=cfg if training.randomize_base else None)
                 if any(not (pool / "maps" / f"{item['id']}.yaml").is_file()
                        for item in (*train_maps, *eval_maps)):
                     raise FileNotFoundError("A selected building map is missing from the pool.")
@@ -656,7 +674,7 @@ def train(
                 pool, metadata = build_pool(level, count=max(DEFAULT_POOL_SIZE, required),
                                             avoid_pool=pool, log=init_log)
                 train_maps, eval_maps = select_maps(pool, metadata, training.bank_selection_seed, level.training_map_count, eval_count)
-                records = load_records(pool, train_maps)
+                records = load_records(pool, train_maps, random_base_cfg=cfg if training.randomize_base else None)
                 if any(not (pool / "maps" / f"{item['id']}.yaml").is_file()
                        for item in (*train_maps, *eval_maps)):
                     raise FileNotFoundError("A selected building map is missing from the replacement pool.")
@@ -787,7 +805,7 @@ def train(
     model = build_model(level, checkpoint=resume_from)
     obs_dim = model.obs_dim
     init_log("Model constructed. Preparing checkpoint, optimizer and rollout buffer...")
-    _validate_relay_resume(training, resume_from)
+    checkpoint_sampling_matches = _checkpoint_sampling_matches(training, resume_from)
     resume = resolve_resume_state(training, run_name, training.num_envs, training.num_steps)
     completed_checkpoint = {}
     if resume_from and training.ckpt_loading_mode == "resume":
@@ -848,7 +866,7 @@ def train(
             cfg.num_agents,
             skip_empty_forward_groups=level.validation.mode == "uniform_full_task",
         )
-        if resume_from and training.ckpt_loading_mode in {"resume", "branch"}:
+        if checkpoint_sampling_matches and training.ckpt_loading_mode in {"resume", "branch"}:
             restored_curriculum = target_curriculum.restore(
                 resume_from, strict=training.ckpt_loading_mode == "resume")
             if training.ckpt_loading_mode == "branch":
@@ -867,7 +885,8 @@ def train(
         label_paths = [destination / f"{level.building_name}.yaml"]
         geo_buildings = (level.building,)
     labels = PathLabels(label_paths, cfg, buildings=geo_buildings if geo_buildings is not None else adaptive_spawn_buildings,
-        records=geo_records, directory=destination / "geo_probe_auxiliary", grid_shape=model.geo_probe_head.grid_shape)
+        records=geo_records, directory=destination / "geo_probe_auxiliary", grid_shape=model.geo_probe_head.grid_shape,
+        randomize_base=training.randomize_base)
     geo_data = AuxiliaryData(training.geo_probe_auxiliary, training.seed, labels)
     trainer.auxiliary_data = geo_data
     del geo_records, geo_buildings
@@ -891,6 +910,20 @@ def train(
         tarmac_val_dim=val_dim,
         host_minibatches=training.optimizer_microbatches > 1,
     )
+    def prepare_target_eligibility():
+        from swarmecho.training.target_spawn_eligibility import make_target_eligibility
+        bank = reset.building_bank if training.randomize_base else building_bank
+        controller = make_target_eligibility(level, bank, map_identities=map_identities)
+        controller.prepare(reset, target_eligibility_cache,
+            checkpoint=resume_from if training.ckpt_loading_mode == "resume" else None, log=init_log)
+        controller.save(destination)
+        return controller
+
+    if training.randomize_base and training.target_spawn_eligibility.enabled:
+        target_eligibility = prepare_target_eligibility()
+        weights, cdf, _ = target_eligibility.tables()
+        target_spawn_weights = jnp.asarray(weights if building_bank is not None else weights[0])
+        map_sampling_cdf = jnp.asarray(cdf) if resample_maps else None
     init_log("Optimizer and buffer prepared. Initial batched environment reset...")
     keys = jax.random.split(jax.random.PRNGKey(training.seed + 1), training.num_envs)
     reset_batch_size = min(32, training.num_envs)
@@ -904,10 +937,12 @@ def train(
                     if resample_maps else balanced_map_ids(training.num_envs, bank_map_count))
         padded_ids = np.pad(lane_ids, (0, reset_padded_count - training.num_envs), mode="edge")
         ids = jnp.asarray(padded_ids).reshape(reset_batch_count, reset_batch_size)
+        if training.randomize_base and map_sampling_cdf is not None:
+            draws = jax.vmap(jax.vmap(lambda key: jax.random.uniform(jax.random.fold_in(key, 19))))(reset_keys)
+            ids = jnp.minimum(jnp.searchsorted(map_sampling_cdf, draws, side="right"), bank_map_count - 1)
         reset_batches = jax.lax.map(lambda pair: jax.vmap(lambda key, index: reset(
-            key, map_id=index, **({"target_spawn_weights": target_spawn_weights}
-                                  if adaptive_spawn is not None else {})))(*pair), (reset_keys, ids))
-    elif adaptive_spawn is not None:
+            key, map_id=index, target_spawn_weights=target_spawn_weights))(*pair), (reset_keys, ids))
+    elif adaptive_spawn is not None or target_spawn_weights is not None:
         reset_batches = jax.lax.map(jax.vmap(lambda key: reset(key, target_spawn_weights=target_spawn_weights)), reset_keys)
     else:
         reset_batches = jax.lax.map(jax.vmap(reset), reset_keys)
@@ -925,13 +960,8 @@ def train(
                              f"{training.spawn_pair_max_attempts} proposals. Check map eligibility and the stage budget.")
 
     check_spawn_pairs(states.spawn_pair_attempts)
-    if training.target_spawn_eligibility.enabled:
-        from swarmecho.training.target_spawn_eligibility import TargetSpawnEligibility
-        target_eligibility = TargetSpawnEligibility(level, building_bank, map_identities=map_identities)
-        target_eligibility.prepare(reset, target_eligibility_cache,
-            checkpoint=resume_from if resume_from and training.ckpt_loading_mode == "resume" else None,
-            log=init_log)
-        target_eligibility.save(destination)
+    if training.target_spawn_eligibility.enabled and target_eligibility is None:
+        target_eligibility = prepare_target_eligibility()
         if adaptive_spawn is not None:
             target_eligibility.initialize_adaptive(adaptive_spawn)
     if adaptive_spawn is not None:
@@ -1934,6 +1964,7 @@ def train(
                     destination / "artifacts" / "train" / "data" / f"eval_info_{suffix}.csv",
                     target_positions=episode_info["target_positions"],
                     base_positions=episode_info["base_positions"],
+                    record_base_positions=evaluation_level.training.randomize_base,
                     stage_rates=episode_info["stage_rates"],
                     final_chain_lengths=episode_info["final_chain_lengths"],
                 )
@@ -2135,6 +2166,7 @@ def _collect_replay_impl(
     cfg,
     horizon: int,
     target_position: jax.Array | None = None,
+    base_position: jax.Array | None = None,
     obstacle_min: jax.Array | None = None,
     obstacle_max: jax.Array | None = None,
     target_spawn_weights: jax.Array | None = None,
@@ -2146,12 +2178,13 @@ def _collect_replay_impl(
     append a Python list.  Keeping the rollout in ``lax.scan`` makes replay
     collection use the same JAX execution model as training and batched eval.
     """
+    base_kwargs = {"base_position": base_position} if base_position is not None else {}
     if obstacle_min is None:
         sampling_kwargs = {name: value for name, value in (
             ("target_spawn_weights", target_spawn_weights), ("target_agent_budget", target_agent_budget),
         ) if value is not None}
-        state = reset(key, **sampling_kwargs) if target_position is None else reset(
-            key, target_pos=jnp.asarray(target_position, dtype=jnp.float32))
+        state = reset(key, **sampling_kwargs, **base_kwargs) if target_position is None else reset(
+            key, target_pos=jnp.asarray(target_position, dtype=jnp.float32), **base_kwargs)
     else:
         vertices, distances = reset.build_roadmap(obstacle_min, obstacle_max)
         state = reset(
@@ -2161,6 +2194,7 @@ def _collect_replay_impl(
             obstacle_max=obstacle_max,
             stored_vertices=vertices,
             stored_distances=distances,
+            **base_kwargs,
         )
     actor_hidden = model.initial_actor_hidden((), num_agents=cfg.num_agents)
     actor_signature = model.initial_actor_signature((), num_agents=cfg.num_agents)
@@ -2325,6 +2359,7 @@ def _collect_replay_jit(
     cfg,
     horizon: int,
     target_position: jax.Array | None = None,
+    base_position: jax.Array | None = None,
     obstacle_min: jax.Array | None = None,
     obstacle_max: jax.Array | None = None,
     target_spawn_weights: jax.Array | None = None,
@@ -2335,6 +2370,7 @@ def _collect_replay_jit(
         model, key, reset=reset, step=step, observations=observations,
         reward_cfg=reward_cfg, cfg=cfg, horizon=horizon,
         target_position=target_position,
+        base_position=base_position,
         obstacle_min=obstacle_min, obstacle_max=obstacle_max,
         target_spawn_weights=target_spawn_weights, target_agent_budget=target_agent_budget,
     )
@@ -2347,6 +2383,7 @@ def evaluate_model(
     max_steps: int | None = None,
     seed: int | None = None,
     target_position: np.ndarray | tuple[float, float, float] | None = None,
+    base_position: np.ndarray | tuple[float, float, float] | None = None,
     obstacle_min: np.ndarray | None = None,
     obstacle_max: np.ndarray | None = None,
     target_spawn_weights: np.ndarray | None = None,
@@ -2371,6 +2408,7 @@ def evaluate_model(
             cfg=cfg,
             horizon=horizon,
             target_position=None if target_position is None else jnp.asarray(target_position, dtype=jnp.float32),
+            base_position=None if base_position is None else jnp.asarray(base_position, dtype=jnp.float32),
             obstacle_min=None if obstacle_min is None else jnp.asarray(obstacle_min),
             obstacle_max=None if obstacle_max is None else jnp.asarray(obstacle_max),
             target_spawn_weights=target_spawn_weights,
@@ -2432,6 +2470,7 @@ def _run_parallel_evaluation_jit(
     case_map_ids: jax.Array | None = None,
     case_keys: jax.Array | None = None,
     case_targets: jax.Array | None = None,
+    case_bases: jax.Array | None = None,
     return_population: bool = False,
     return_required_agents: bool = False,
     return_useless_agents: bool = False,
@@ -2447,9 +2486,10 @@ def _run_parallel_evaluation_jit(
     env_keys = jax.random.split(key, num_envs) if case_keys is None else case_keys
     num_agents = cfg.num_agents
 
-    def run_single_environment(env_key, case_map_id=None, case_target=None):
+    def run_single_environment(env_key, case_map_id=None, case_target=None, case_base=None):
         if case_map_id is not None:
-            state = reset(env_key, map_id=case_map_id, target_pos=case_target)
+            state = reset(env_key, map_id=case_map_id, target_pos=case_target,
+                          **({"base_position": case_base} if case_base is not None else {}))
         else:
             sampling_kwargs = {name: value for name, value in (
                 ("target_spawn_weights", target_spawn_weights), ("target_agent_budget", target_agent_budget),
@@ -2656,7 +2696,11 @@ def _run_parallel_evaluation_jit(
             metrics = (*metrics,final_carry[-2],jnp.isfinite(final_carry[-1]))
         return (*metrics, action_history) if capture_actions else metrics
 
-    if case_map_ids is None:
+    if case_bases is not None:
+        if case_map_ids is None or case_targets is None:
+            raise ValueError("Frozen bases require map IDs and targets.")
+        batched = jax.vmap(run_single_environment)(env_keys, case_map_ids, case_targets, case_bases)
+    elif case_map_ids is None:
         batched = jax.vmap(run_single_environment)(env_keys)
     elif case_targets is None:
         batched = jax.vmap(run_single_environment)(env_keys, case_map_ids)
@@ -2685,8 +2729,8 @@ def _validate_evaluation_pairs(level: Level, attempts: np.ndarray) -> None:
     if rejected:
         raise ValueError(
             f"Evaluation map {level.building_name!r} has {rejected} base/target pairs "
-            "that failed the configured spawn feasibility rules. Choose a "
-            "feasible fixed-base map or increase spawn_pair_max_attempts."
+            "that failed the configured spawn feasibility rules. Check the target position, "
+            "base placement and available relay budget."
         )
 
 

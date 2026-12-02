@@ -76,7 +76,7 @@ def balanced_weights(episodes, agents, valid):
 
 class PathLabels:
     def __init__(self, paths, cfg, *, buildings=None, records=None, directory=None,
-                 grid_shape=DEFAULT_PATH_GRID_SHAPE):
+                 grid_shape=DEFAULT_PATH_GRID_SHAPE, randomize_base=False):
         from swarmecho.env.buildings import load_building
         self.grid_width = int(np.prod(grid_shape))
         self.planners = []
@@ -89,7 +89,8 @@ class PathLabels:
                 graph = SimpleNamespace(vertices=r["vertices"], distances=r["distances"],
                     clearance=cfg.drone_radius + cfg.obstacle_planning_clearance_m)
             self.planners.append(ReferencePlanner(building, cfg,
-                path.parent.parent / "records" / (path.stem + ".npz"), graph=graph, grid_shape=grid_shape))
+                path.parent.parent / "records" / (path.stem + ".npz"), graph=graph,
+                grid_shape=grid_shape, randomize_base=randomize_base))
         self.paths = list(map(str, paths))
         self.cache = OrderedDict()
         self.requested = self.missing = 0

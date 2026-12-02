@@ -51,11 +51,11 @@ uv sync
 
 ## Quick Start
 
-A **map file** is a YAML file that describes one building, including its layout, base position, and where targets can spawn. A **level file** is a YAML file that tells SwarmEcho which maps to use or generate and how to train and evaluate the swarm.
+A **map file** describes a building's layout. A **level file** chooses the maps, defines how an episode places the base and target, and configures training and evaluation.
 
 - **G01** trains on one map, [g01_static_map.yaml](src/swarmecho/curriculum_config/maps/custom_maps/g01_static_map.yaml), in the custom maps folder.
 - **G02** trains on five maps in the [same folder](src/swarmecho/curriculum_config/maps/custom_maps).
-- **G03** selects 3,600 training maps and 400 separate validation maps from a pool of randomly generated buildings.
+- **G03**, also named `G03_CLU_random_buildings`, selects 3,600 training buildings and 400 held-out buildings. At each reset, the simulator samples a floor-supported base and a continuous target. The pair must require at least two drones to relay a sighting to the base. The curriculum opens harder targets up to the seven-drone budget.
 
 ### 1. Start training
 
@@ -66,6 +66,8 @@ uv run swarmecho-train level=G01_static logging.run_name=g01_example logging.use
 ```
 
 Use `level=G02_static` for G02, or pass the path to your own level YAML. See the [map source options](docs/03_marl_and_training.md#buildings-and-target-curriculum) for how to select maps.
+
+For the full generated-building experiment, run `uv run swarmecho-train level=G03`. This is also the default when you omit `level`. It uses 6,000 parallel environments and a two-billion-transition training budget.
 
 Pass `section.field=value` to override a setting for the run. If you change `training.num_envs`, make it a multiple of `training.num_minibatches`. The small rollout check in [Tests](#tests) is available before starting a full run.
 
@@ -98,6 +100,20 @@ uv run swarmecho-inspect root=outputs
 ```
 
 The inspector opens on port 8765 and displays replays and heatmaps. Add `replay_after=true` to the evaluation command to request replays. The inspector’s **Export public page** button packages an artifact for browser-only sharing. See [evaluation and inspection](docs/04_validation_evaluation_and_inspection.md#evaluate-or-inspect-a-checkpoint) and the [public inspector guide](public-inspector/README.md).
+
+For thesis figures, start the thesis inspector on a single checkpoint evaluation folder. Replace the run and checkpoint folder names with yours.
+
+```bash
+uv run swarmecho-thesis-inspect --checkpoint "outputs/RUN/artifacts/eval/CHECKPOINT"
+```
+
+The thesis inspector opens on port 8766. In **Replay appearance**, choose a drone style independently of the base and target style. **Bold silhouette** gives small drones a solid body and four bright rotor discs. Use the three size sliders and **Save sizes as defaults** to reuse your sizes across checkpoints.
+
+**Base-connected radio** starts at pink (`#E991C7`). **Target color** starts at `#FB7185` for the target, informed drones and base, and target-connected links. You can preview other tones with the two sliders. The fully connected path uses a heavier solid green line (`#41F46F`) throughout. The target cross and base radio arcs spin upright by default.
+
+Drones start as simple markers at 0.85× unless you have saved a different size. In **Replay appearance** below **Playback**, enable **Show drone labels** to see D1, D2, and so on. The decommissioning pie fills one sector per recorded dwell step and has its own size slider. In **Layers**, enable **Decommissioning sphere** to show the recorded area.
+
+The replay fixes the axis limits and building proportions for the full recording. It reserves room for the models at 4× size, so flying close to an outer wall keeps the frame steady. Range spheres can extend beyond the visible box. In **Camera**, drag **Move building up / down** to the right to bring the ground floor higher in the view while preserving tilt and zoom.
 
 ### 5. Explore training runs
 

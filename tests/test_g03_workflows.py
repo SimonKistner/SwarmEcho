@@ -4,6 +4,7 @@ import json
 import math
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
 from swarmecho.core.config import load_level
@@ -28,7 +29,7 @@ def g03_run(tmp_path_factory):
         "training.num_epochs=1",
         "training.num_minibatches=1",
         "training.oom_recovery.enabled=false",
-        "training.target_spawn_eligibility.samples_per_map=8",
+        "training.target_spawn_eligibility.samples_per_map=128",
         "training.geo_probe_auxiliary.sampling.snapshots_per_agent=1",
         "network.hidden_dim=16",
         "network.tarmac_sig_dim=4",
@@ -78,7 +79,7 @@ def test_checkpoint_evaluation_uses_the_frozen_inspection_map(g03_run):
     metadata, arrays = load_replay(replays[0])
     assert metadata["artifact_scope"] == "eval"
     assert metadata["checkpoint"] == str(checkpoint)
-    assert metadata["success_condition"] == "chain_held"
+    assert metadata["success_condition"] == "chain_held_and_cleand_up"
     assert arrays["position"].shape[-1] == 3
 
 
@@ -86,7 +87,7 @@ def test_validation_writes_results_on_separate_maps_and_freezes_cases(g03_run):
     level, run_dir, checkpoint, _ = g03_run
     validation = run_dir / "validation"
     result = json.loads((validation / "results_u000001.json").read_text(encoding="utf-8"))
-    assert result["success_condition"] == "chain_held"
+    assert result["success_condition"] == "chain_held_and_cleand_up"
     assert result["metrics"]["episodes"] == level.validation.num_episodes
     assert len(result["maps"]) == level.validation.num_maps
     selection = json.loads((checkpoint / "adaptive_map_selection.json").read_text(encoding="utf-8"))
@@ -96,3 +97,5 @@ def test_validation_writes_results_on_separate_maps_and_freezes_cases(g03_run):
     )
     assert (checkpoint.parent / "best_val_checkpoint").is_dir()
     assert (checkpoint / "validation_cases.npz").read_bytes() == (validation / "cases.npz").read_bytes()
+    with np.load(validation / "cases.npz") as cases:
+        assert cases["bases"].shape == cases["targets"].shape == (level.validation.num_episodes, 3)

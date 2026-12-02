@@ -4,9 +4,9 @@ Validation measures a defined case set and can select a checkpoint, advance targ
 
 | G03 path | Success criterion | Measurement population |
 | --- | --- | --- |
-| Training | Hold the chain for 30 steps and decommission every active surplus drone | Episodes drawn from 3,600 training buildings under the current target budget |
-| Validation | Hold the chain for 30 steps | 10,000 full-task cases across 400 separate validation buildings |
-| Inspection | Hold the chain for 30 steps | Three validation buildings, 1,000 independent full-task episodes per building |
+| Training | Hold the chain for 50 steps and finish surplus cleanup | Episodes drawn from 3,600 training buildings under the current target budget |
+| Validation | Same 50-step hold and cleanup | 10,000 full-task base–target pairs across 400 held-out buildings |
+| Inspection | Same 50-step hold and cleanup | Three held-out buildings, 1,000 independent full-task episodes per building |
 
 ## Validation protocol
 
@@ -14,9 +14,9 @@ Validation measures a defined case set and can select a checkpoint, advance targ
 
 `validation.num_maps` specifies the number of generated validation buildings. These are separate from training-map assignments. `num_episodes` is the total episode budget across the validation set. Seeded case generation chooses map IDs and reset keys, so the number of episodes per map can vary. `parallel_envs` controls execution batch size independently of that case budget. Padded execution slots are discarded from statistics. [Validator](../src/swarmecho/training/validation.py)
 
-With `fixed_targets=true`, the validator saves and reuses its case plan across passes. The run's validation records include metadata, case arrays, result JSONs and history. Preserve the map assignment and case files to compare checkpoints on identical cases. With `fixed_targets=false` on generated maps, later passes sample new cases. Validation uses the full task budget throughout G03's forward curriculum.
+With `fixed_targets=true`, G03 records both the sampled base and target for each validation case and reuses that pair across passes. The held-out cases span the full relay budget of two through seven drones, including during the first curriculum stage. Retain the map assignment and case arrays with the checkpoint to compare models on the same missions. With `fixed_targets=false` on generated maps, later passes sample new cases.
 
-`validation.mode=uniform_full_task` supports same-map validation for one authored building. It requires one authored map, `num_maps=1`, fixed targets and compatible fixed-base settings. Its targets are solvable under the full fleet budget. G01 uses this mode. A same-map score measures performance on new cases within that building. G03's separate-building protocol additionally measures transfer across its validation layouts. [Configuration constraints](../src/swarmecho/core/config.py)
+`validation.mode=uniform_full_task` supports same-map validation for one authored building, with `num_maps=1` and frozen cases. G01 uses this protocol to measure new cases in its authored building. G03 measures transfer to held-out layouts. [Configuration constraints](../src/swarmecho/core/config.py)
 
 ### Metrics and checkpoint selection
 
@@ -28,7 +28,7 @@ With `fixed_targets=true`, the validator saves and reuses its case plan across p
 
 ### Progression and stopping
 
-G03's forward curriculum advances at 75% success on the exact current required-agent group. Full-task stopping uses `validation.early_stopping.enabled` with the overall validation rate and a 99% threshold in G03. [Training gate](../src/swarmecho/training/train.py)
+G03's forward curriculum advances at 75% success on the exact current required-agent group. Full-task early stopping is disabled for this preset. [Training gate](../src/swarmecho/training/train.py)
 
 `hold_evals` requires consecutive qualifying passes, with at least one pass used. G03 uses one. `min_success_length_reduction` can additionally require successful episodes to finish sufficiently below the horizon. `final_success_rate` supplies the full-task threshold used with the applicable curriculum. These gates require validation to be enabled. Training-rollout and inspection rates remain diagnostic measurements.
 
@@ -55,7 +55,7 @@ Generated-map inspection selects `inspection_maps` buildings from the saved vali
 | `final_artifacts_only` | Retain intermediate metrics and postpone media to finalization in the supported suite workflow |
 | `map_suite_replay_limit` | Limit maps receiving replays while retaining metrics across the suite |
 | `checkpoint_freq`, `checkpoint_offset`, `save_model` | Schedule periodic checkpoint saving |
-| `replay_targets_from_storey` | Restrict replay target selection to a 1-based storey |
+| `replay_targets_from_storey` | Restrict an ordinary map-suite replay's target to a 1-based storey. The base can occupy any supported storey. |
 
 G03 runs scalar inspection every 100 updates, leaves `eval_min_train_success=0`, disables intermediate heatmaps and creates final media. G02 retains intermediate heatmaps. These schedules count updates, so changing rollout sizes changes environment steps between measurements. [Scheduling](../src/swarmecho/training/train.py)
 
@@ -97,7 +97,9 @@ Training artifacts are under `outputs/<run>/artifacts/train/`, and standalone ev
 
 ### Heatmaps and replay evidence
 
-Evaluation CSVs retain per-episode target positions and outcomes. Heatmaps distinguish targets never found, seen without base delivery, delivered without held-chain success, and successful under the selected goal. Stage-rate views can show cumulative discovery, delivery and success separately. A replay records the episode trajectory, connectivity, events and reward components for its selected target. Difficulty-stratified replay selection helps inspect rare groups that an aggregate rate can hide. [Evaluation outputs](../src/swarmecho/training/evaluate.py) · [Replay recorder](../src/swarmecho/visualize/replay.py)
+Evaluation CSVs retain target positions and outcomes. For G03 they also record each episode's base. Selecting a target in the inspector shows its paired base and supplies both positions to the replay command. Heatmaps distinguish targets never found, seen without base delivery, delivered without mission success, and successful. A replay records that episode's trajectory, connectivity, events and reward components. [Evaluation outputs](../src/swarmecho/training/evaluate.py) · [Replay recorder](../src/swarmecho/visualize/replay.py)
+
+For selected difficulty classes, add `replay_required_agents=8,9,10` to `mode=parallel replay_after=true replay_by_required_agents=true`. This writes one replay per requested class observed in the sampled targets on each replay-enabled map. Missing classes are reported and skipped. The heatmap and metrics still include all evaluated targets; the replay filter does not change target sampling or its fleet-size feasibility cap. Counts must be positive and no greater than the evaluation fleet size (for this example, set `inspection_evaluation.num_agents=10`). Omitting the filter retains one replay per observed class. The same filter is supported by `mode=required_agent_replays`, which selects from its geometry candidate sample without a heatmap sweep. Duplicate counts are ignored; malformed lists, incompatible modes and out-of-range counts fail before model loading.
 
 The inspector's reference path is a geometric route derived from the map and endpoints. It provides context for the observed flight trajectory. Its cache depends on the source geometry and planner inputs, and unavailable routes are marked accordingly. Reward panels use recorded per-drone components to explain the episode's return. [Replay paths](../src/swarmecho/visualize/replay_path.py)
 
@@ -135,7 +137,9 @@ The repository's `Publish public inspector` workflow uploads `public-inspector/`
 
 Use the artifacts of an experiment for claims about its configuration and results. Local output folders may need to be supplied separately to another checkout.
 
-The five-seed group `CLU_G03_baseline_val_50` corresponds to Determined experiments 57005–57009 and seeds 456789–456793. The local `outputs/CLU_G03_baseline_val_50_seed<seed>/cluster_run.json` receipts record seed-specific pools, training-seed map selection and validation every 50 updates. Numerical claims should use the logged per-seed curves and resolved configurations with their validation case records.
+The current G03 task settings come from experiment 60608, `CLU_G03_RB_fwd_H50C_2B_TM_A03_seed456802`. Its submission pinned one cluster map pool. A fresh G03 run selects or generates a compatible pool and records its own maps and validation cases. [Submission receipt](../outputs/CLU_G03_RB_fwd_H50C_2B_TM_A03_seed456802/cluster_run.json)
+
+The historical five-seed group `CLU_G03_baseline_val_50` corresponds to Determined experiments 57005–57009 and seeds 456789–456793. The local `outputs/CLU_G03_baseline_val_50_seed<seed>/cluster_run.json` receipts record seed-specific pools, training-seed map selection and validation every 50 updates. Numerical claims should use the logged per-seed curves and resolved configurations with their validation case records.
 
 Historical experiment 55489, `CLU_G03_forward_aux_l0p3_eff25_seed456789_decom3000_branch_v3`, recorded 95.8% chain-holding validation success at 1.191 billion cumulative environment steps, including ancestor stages. It branched from `ckpt_002520`. Its archived configuration and map selection describe that historical experiment.
 

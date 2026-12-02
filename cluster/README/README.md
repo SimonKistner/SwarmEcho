@@ -7,8 +7,10 @@ From the repository root in PowerShell:
 ```
 
 This reads [g03-default.json](../manifests/g03-default.json) and submits one
-`G03_CLU_random_buildings` run with the level's training seed and settings.
-Local `swarmecho-train` uses the same level.
+`G03_CLU_random_buildings` run. Local `swarmecho-train level=G03` uses the same
+preset. Both sample floor-cell bases, use forward target difficulty and train
+with TarMAC and an auxiliary path-loss weight of 0.3. Each fresh run selects
+or generates a compatible building pool.
 
 Use `-Config` for a different recipe. The saved
 [chain-efficiency sweep](../manifests/chain-efficiency/fresh-sweep.json) and
@@ -56,8 +58,8 @@ Only `level` is required; the other fields below show their defaults:
 
 - `seeds: 1` submits the level unchanged, including its training seed.
 - `seeds: 2` submits the level's training seed and the next integer. For the
-  current G03 CLU level these are `456789` and `456790`. Only `training.seed`
-  varies; map-selection and evaluation seeds stay as defined in the level.
+  current G03 CLU level these are `456802` and `456803`. The selection,
+  validation and inspection seeds stay at `456789`.
 - `seeds: [123, 456]` selects explicit training seeds. Use this field instead of
   a `training.seed` override for multi-seed or explicit-seed submissions.
 - `overrides` contains deliberate common `key=value` changes. Leave it empty to
@@ -71,7 +73,7 @@ Only `level` is required; the other fields below show their defaults:
   pairs to omit. Unknown pairs and duplicates are rejected. The auxiliary sweep
   uses this to leave its initial test trial out of the remaining 23.
 
-The [five-seed G03 CLU baseline](../manifests/g03-baseline-5-seeds.json) uses
+The [historical five-seed G03 CLU baseline manifest](../manifests/g03-baseline-5-seeds.json) uses
 seeds 456789–456793. With `training.seed_map_pool=true`, each seed gets a
 separate pool on shared PFSS storage. The manifest sets
 `training.map_selection_seed=null` so the training/validation split also follows
@@ -97,7 +99,7 @@ common and variation overrides. Optional `name` overrides this prefix; optional
 `description` describes the experiments. Optional `run_postfix` appends your text after the
 variation and seed, separated by an underscore. For example, `"run_postfix":
 "experimentA"` with the current level's `run_name: G03` produces
-`CLU_G03_seed456789_experimentA`.
+`CLU_G03_seed456802_experimentA` for the first seed in the example batch.
 An empty or omitted postfix adds nothing.
 
 Run names have no UUID. The selected level YAML's

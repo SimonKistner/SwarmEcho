@@ -102,7 +102,7 @@ it to the source snapshot. Do not put credentials in run manifests.
 
 Shared task, evaluation cadence, artifacts, and time budgets come from the
 level YAML. The default [g03-default.json](../manifests/g03-default.json) selects
-G03 CLU with one seed and no overrides. In an explicit batch config, `seeds: 2`
+the G03 random-base preset with training seed 456802 and no overrides. In an explicit batch config, `seeds: 2`
 uses the level's training seed and the next integer. An integer list chooses
 specific seeds. See [configuration examples](README.md).
 
@@ -125,7 +125,7 @@ to submit the default run.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\cluster\submit.ps1 -Python $Py
 ```
 
-Submit the five-seed G03 CLU baseline with the following command.
+The historical five-seed G03 CLU batch uses its own seed list and pool settings.
 
 ```powershell
 $Config = '.\cluster\manifests\g03-baseline-5-seeds.json'
@@ -317,7 +317,7 @@ reconnect command when Windows SSH key handling needs inspection.
 
 ## 12. Evaluate a fetched checkpoint in WSL
 
-From the repository root in WSL, the registered M6 seed-B evaluation command is:
+The M6 seed-B checkpoint predates the random-base preset. Run its recorded command from the original experiment source in WSL to use its original level settings.
 
 ```bash
 RUN="/mnt/q/_0_Projects/000_SwarmEcho/SwarmEcho/outputs/CLU_clu-g03-refine-wave4_numEnvs6k_numSteps50_numEpochs3_numMinibatches6_seed456790-20261031T202546Z-69ced70c"

@@ -13,4 +13,8 @@ Pin CLU G03 to the winning training recipe
 - Rename baseline radar, delivery/relay rewards, base-target connectivity, decommissioning, target budgets and inspection counts. Move stopping settings under validation and retain historical config/checkpoint/replay readers.
 - Remove the generic decommission reward and surplus-at-success penalties while preserving G03 cleanup-training rewards.
 - Automatically adapt historical constant-zero vote inputs and matching Adam moments during checkpoint loading, preserving source files and strict compatibility checks. Mark the adapters and loading hooks for removal at full release.
-- Align current G03 with the fetched hold50 cleanup run: 50-step holding, zero auxiliary policy weight, two-billion-step budget without a time cap, cleanup-based evaluation, and disabled early stopping; retain the current seed.
+- Make floor-cell bases the G03 default across local and cluster training, with per-base relay eligibility, frozen validation pairs, and random-base inspection. Use seed 456802 and auxiliary policy weight 0.3 with the two-billion-step hold-50 cleanup task.
+
+- Add explicit required-agent replay class selection to evaluation and geometry-only replays, preserving full heatmap sampling and reporting absent requested classes.
+- Add a checkpoint-scoped thesis inspector with grouped, starred replay selection, independent drone and landmark styles, persistent model sizes, and per-drone decommissioning pies. Keep the replay bounds stable at maximum model size and distinguish the completed chain from target and base links.
+- Add vertical camera panning for floor-level figures, optional drone labels, and resizable decommissioning indicators.

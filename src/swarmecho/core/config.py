@@ -744,7 +744,7 @@ def load_level(name_or_path: str | Path = DEFAULT_LEVEL_NAME, overrides: list[st
             network_snapshot = dict(data["network"])
             for key, value in (("critic_type", "observation"), ("actor_memory", True), ("critic_memory", True),
                                ("memory_comm_enabled", True), ("memory_comm_every_k_steps", 1),
-                               ("tarmac_include_self", False)):
+                               ("tarmac_include_self", False), ("disable_actor_memory_carry", False)):
                 if network_snapshot.get(key) == value:
                     network_snapshot.pop(key)
             data["network"] = network_snapshot
@@ -913,16 +913,17 @@ def load_level(name_or_path: str | Path = DEFAULT_LEVEL_NAME, overrides: list[st
             or not validation.fixed_targets):
         raise ValueError("Uniform full-task validation requires one authored map, num_maps=1, "
                          "and fixed_targets=true (solvable targets only).")
-    if validation.enabled and training.randomize_base:
-        raise ValueError("Validation currently requires fixed bases.")
+    if type(training.randomize_base) is not bool:
+        raise ValueError("training.randomize_base must be boolean.")
+    if training.randomize_base and env.num_agents < 2:
+        raise ValueError("Random floor-cell bases require at least two agents for a certified relay.")
     if training.num_maps is not None and not generation.enabled:
         if training.num_maps != len(map_names or []):
             raise ValueError("Authored training.num_maps must match the configured map list, or be null.")
     validate_dynamic_max_geo_distance(training.dynamic_max_geo_distance)
     if training.target_spawn_eligibility.enabled:
-        if (training.randomize_base
-                or (not generation.enabled and len(map_names or []) != 1)):
-            raise ValueError("Target spawn eligibility requires fixed-base, certified target tasks on random maps or one authored map.")
+        if not generation.enabled and len(map_names or []) != 1:
+            raise ValueError("Target spawn eligibility requires random buildings or one authored map.")
     if training.forward_target_curriculum.enabled:
         if (training.adaptive_target_spawn.enabled or training.adaptive_map_sampling.enabled
                 or env.num_agents < 2

@@ -322,6 +322,7 @@ def replay_fixture(monkeypatch, *, actual=None):
                           comm_radius_base=15, visual_radius=5,
                           success_condition="chain_held")
     level = SimpleNamespace(env=cfg, building_name="random_eval_0000",
+                            training=SimpleNamespace(randomize_base=False),
                             building=SimpleNamespace(cell_size_m=5),
                             reward=SimpleNamespace(allow_redundancy_reward=True))
     required = np.array([2, 1, 2, 7])
@@ -384,7 +385,7 @@ def test_map_suite_requests_classes_and_uses_class_replays(tmp_path, monkeypatch
     monkeypatch.setattr(evaluation, "resolve_evaluation_level", lambda level: level)
     monkeypatch.setattr(evaluation, "building_snapshot", lambda building: {})
     monkeypatch.setattr(evaluation, "_write_required_agent_replays",
-                        lambda *args: replay_calls.append(args))
+                        lambda *args, **kwargs: replay_calls.append(args))
     metrics = evaluation.evaluate_map_suite(None, [level], tmp_path, update=1050,
                                             steps=315_000_000, replay_due=True,
                                             replay_by_required_agents=True)

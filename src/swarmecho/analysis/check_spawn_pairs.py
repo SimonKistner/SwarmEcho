@@ -9,6 +9,7 @@ targets for a stress check; they do not replay a training rollout.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,15 +52,15 @@ def _load_selection(level, manifest_path: Path | None, pool_path: Path | None):
         choices = manifest.get("maps")
         if not isinstance(choices, list) or len(choices) != level.training_map_count:
             raise ValueError("Manifest map count differs from the configured training map count.")
-    elif pool_path is not None:
-        pool = pool_path.resolve()
+    elif pool_path is not None or training.map_pool_path is not None:
+        pool = (pool_path or Path(training.map_pool_path)).resolve()
         choices = None
     else:
         found = find_compatible_pool(level, required_count=required)
         if found is None:
             raise ValueError("No compatible, sufficiently large pool exists. Build one first or pass --manifest.")
         pool, metadata = found
-        choices, _ = select_maps(pool, metadata, training.seed, level.training_map_count, eval_count)
+        choices, _ = select_maps(pool, metadata, training.bank_selection_seed, level.training_map_count, eval_count)
 
     metadata = _read_metadata(pool)
     if metadata is None:
@@ -69,7 +70,7 @@ def _load_selection(level, manifest_path: Path | None, pool_path: Path | None):
     if choices is None:
         if metadata["count"] < required:
             raise ValueError(f"Pool has {metadata['count']} maps but training needs {required} including evaluation.")
-        choices, _ = select_maps(pool, metadata, training.seed, level.training_map_count, eval_count)
+        choices, _ = select_maps(pool, metadata, training.bank_selection_seed, level.training_map_count, eval_count)
     known = {item["id"]: item for item in metadata["maps"]}
     for item in choices:
         if item.get("id") not in known or item.get("seed") != known[item["id"]]["seed"]:
@@ -78,6 +79,9 @@ def _load_selection(level, manifest_path: Path | None, pool_path: Path | None):
 
 
 def _base_story_summary(record, cell_size):
+    if "gc_bases" in record:
+        stories, counts = np.unique(np.floor(record["gc_bases"][:, 2] / cell_size).astype(int), return_counts=True)
+        return ", ".join(f"story {story + 1}: {count} legal cell bases" for story, count in zip(stories, counts))
     centres_z = (record["base_lower"][:, 2] + record["base_upper"][:, 2]) / 2
     stories = np.floor(centres_z / cell_size).astype(int)
     volumes = record["base_volumes"]
@@ -99,7 +103,7 @@ def check(level, *, manifest_path=None, pool_path=None, rounds=1, max_report=20)
     training, cfg = level.training, level.env
     terminal_print(f"Pool: {pool}; selected {len(choices)} training maps from {metadata['count']}")
     terminal_print(f"Spawn rule: {training.spawn_pair_max_attempts} attempts per pair, randomized base={training.randomize_base}")
-    records = load_records(pool, choices)
+    records = load_records(pool, choices, random_base_cfg=cfg if training.randomize_base else None)
     bank = prepare_bank_from_records(records, level.building, cfg,
         dynamic_max_geo_distance=True,
         relay_options=training.dynamic_max_geo_distance, randomize_base=training.randomize_base,
@@ -113,11 +117,24 @@ def check(level, *, manifest_path=None, pool_path=None, rounds=1, max_report=20)
         building_bank=bank,
     )
 
+    weights = cdf = None
+    if training.randomize_base and training.target_spawn_eligibility.enabled:
+        from swarmecho.training.target_spawn_eligibility import make_target_eligibility
+        support = make_target_eligibility(level, bank, map_identities=[
+            {"name": item["id"], "sha256": hashlib.sha256(
+                (pool / "maps" / (item["id"] + ".yaml")).read_bytes()).hexdigest()} for item in choices])
+        support.prepare(reset, pool / "target_spawn_eligibility", log=terminal_print)
+        weights, cdf, _ = support.tables()
+        weights, cdf = jnp.asarray(weights), jnp.asarray(cdf)
+
     @jax.jit
     def reset_batch(keys, map_ids):
-        states = jax.vmap(lambda key, index: reset(key, map_id=index))(keys, map_ids)
+        if cdf is not None:
+            map_ids = jnp.minimum(jnp.searchsorted(cdf, jax.vmap(lambda key:
+                jax.random.uniform(jax.random.fold_in(key, 19), ()))(keys), side="right"), len(records) - 1)
+        states = jax.vmap(lambda key, index: reset(key, map_id=index, target_spawn_weights=weights))(keys, map_ids)
         return (states.spawn_pair_attempts, states.spawn_pair_target_retries,
-                states.target_pos, states.base_pos)
+                states.target_pos, states.base_pos, map_ids)
 
     failures = 0
     reported = 0
@@ -133,16 +150,16 @@ def check(level, *, manifest_path=None, pool_path=None, rounds=1, max_report=20)
             stop = min(start + 32, training.num_envs)
             indices = jnp.minimum(jnp.arange(start, start + 32), training.num_envs - 1)
             batch_keys = keys[indices]
-            attempts, target_retries, targets, bases = reset_batch(batch_keys, indices % len(records))
-            attempts, target_retries, targets, bases = (np.asarray(value)[:stop - start]
-                                                        for value in (attempts, target_retries, targets, bases))
+            result = reset_batch(batch_keys, indices % len(records))
+            attempts, target_retries, targets, bases, selected_maps = (np.asarray(value)[:stop - start] for value in result)
             attempts_all.extend(attempts.tolist())
             target_retries_all.extend(target_retries.tolist())
             for local in np.flatnonzero(attempts == 0):
                 index = start + int(local)
                 round_failures += 1
                 if reported < max_report:
-                    item, record = choices[index % len(records)], records[index % len(records)]
+                    selected = int(selected_maps[local])
+                    item, record = choices[selected], records[selected]
                     target = targets[local]
                     story = min(int(target[2] // level.building.cell_size_m) + 1,
                                 level.random_buildings.stories)
@@ -172,7 +189,7 @@ def check(level, *, manifest_path=None, pool_path=None, rounds=1, max_report=20)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--level", default="B02b_random_buildings_deliver")
+    parser.add_argument("--level", default="G03_CLU_random_buildings")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                         help="Repeat the exact level overrides passed to training")
     source = parser.add_mutually_exclusive_group()

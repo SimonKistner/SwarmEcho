@@ -24,7 +24,7 @@ os.environ.setdefault("GLOG_minloglevel", "3")
 import numpy as np
 import yaml
 
-from swarmecho.core.compatibility import LEGACY_LOCAL_G03_LEVEL
+from swarmecho.core.compatibility import DEFAULT_LEVEL_NAME, LEGACY_LOCAL_G03_LEVEL, canonical_level_name
 from swarmecho.core.config import (
     CHAIN_SUCCESS_CONDITIONS, load_level, load_level_cli, normalize_renamed_settings,
     resolve_evaluation_level,
@@ -95,21 +95,33 @@ def _target_artifact_suffix(target: np.ndarray) -> str:
     return "TARGET-REPLAY_" + "_".join(encoded)
 
 
-def _checkpoint_level_name(checkpoint: Path) -> str | None:
-    """Read the level name saved alongside a training run's checkpoint."""
+def _checkpoint_level_arguments(checkpoint: Path) -> list[str]:
+    """Keep the saved sampling protocol when a preset's defaults change."""
     config_path = checkpoint.parents[1] / "config.yaml"
     try:
         with config_path.open(encoding="utf-8") as stream:
             config = yaml.safe_load(stream) or {}
     except (OSError, yaml.YAMLError):
-        return None
+        return []
     level_name = config.get("name")
     if level_name == "G03_random_buildings":
         # This name in a saved run denotes the original local preset.
-        return LEGACY_LOCAL_G03_LEVEL
-    if isinstance(level_name, str) and level_name:
-        return level_name
-    return None
+        level_name = LEGACY_LOCAL_G03_LEVEL
+    if not isinstance(level_name, str) or not level_name:
+        return []
+    arguments = [f"level={level_name}"]
+    training = config.get("training", {})
+    if canonical_level_name(level_name) in {DEFAULT_LEVEL_NAME, LEGACY_LOCAL_G03_LEVEL}:
+        # A G03 snapshot predating randomize_base used its map's saved station.
+        arguments.append(f"training.randomize_base={json.dumps(training.get('randomize_base', False))}")
+        for field in ("seed", "map_selection_seed", "spawn_pair_max_attempts"):
+            if field in training:
+                arguments.append(f"training.{field}={json.dumps(training[field])}")
+        support = training.get("target_spawn_eligibility", {})
+        for field in ("samples_per_map", "minimum_cell_fraction"):
+            if field in support:
+                arguments.append(f"training.target_spawn_eligibility.{field}={support[field]}")
+    return arguments
 
 
 def _load_checkpoint_on_map(run_dir: Path, map_name: str, overrides: list[str]):
@@ -125,8 +137,7 @@ def _load_checkpoint_on_map(run_dir: Path, map_name: str, overrides: list[str]):
     training.update(num_maps=None, seed_map_pool=False, map_pool_path=None, checkpoint_path=None)
     training.pop("target_curriculum", None)
     training["forward_target_curriculum"] = {"enabled": False}
-    for key in ("agent_count_curriculum", "adaptive_map_sampling", "adaptive_target_spawn",
-                "target_spawn_eligibility"):
+    for key in ("agent_count_curriculum", "adaptive_map_sampling", "adaptive_target_spawn"):
         training.pop(key, None)
     data.setdefault("evaluation", {}).update(
         random_eval=False, random_eval_maps=None,
@@ -212,6 +223,7 @@ def run_parallel_evaluation(
         eval_run_root / "data" / f"eval_info_{artifact_tag}.csv",
         target_positions=info["target_positions"],
         base_positions=info["base_positions"],
+        record_base_positions=level.training.randomize_base,
         stage_rates=info["stage_rates"],
         final_chain_lengths=info["final_chain_lengths"],
     )
@@ -271,6 +283,7 @@ def run_action_capturing_evaluation(
         eval_run_root / "data" / f"eval_capture_info_{artifact_tag}.csv",
         target_positions=episode_info["target_positions"],
         base_positions=episode_info["base_positions"],
+        record_base_positions=level.training.randomize_base,
         successes=episode_info["successes"],
         delivered=episode_info["delivered"],
         visually_found=episode_info["visually_found"],
@@ -314,6 +327,10 @@ def run_action_capturing_evaluation(
             "The action replay's initial target differs from its captured CSV lane."
         )
     selected_records = load_eval_info_csv(info_path)
+    if level.training.randomize_base and not np.array_equal(
+        np.asarray(states[0].base_pos), selected_records["base_positions"][lane]
+    ):
+        raise RuntimeError("The action replay's initial base differs from its captured CSV lane.")
     recorded_min, _ = eval_layout_for_csv(info_path)
     if recorded_min is None:
         recorded_min = selected_records["obstacle_min"][lane]
@@ -480,6 +497,8 @@ def render_csv_replays(
             "No evaluation CSV was found. Run mode=parallel before replay-only mode."
         )
     records = load_eval_info_csv(source_csv)
+    if level.training.randomize_base and "base_positions" not in records:
+        raise ValueError("This CSV has no recorded base positions. Run parallel evaluation to record fresh base/target pairs.")
     shared_min, shared_max = eval_layout_for_csv(source_csv)
     artifact_tag = checkpoint_artifact_suffix(checkpoint, level)
     eval_run_root = eval_run_root or create_eval_run_root(
@@ -501,6 +520,7 @@ def render_csv_replays(
             obstacle_max = records["obstacle_max"][lane]
         states, rewards = evaluate_model(
             model, level, max_steps=max_steps, target_position=target,
+            base_position=records["base_positions"][lane] if level.training.randomize_base else None,
             obstacle_min=obstacle_min, obstacle_max=obstacle_max,
         )
         final_state = states[-1]
@@ -562,12 +582,14 @@ def _run_evaluation() -> None:
     offset = 0
     replay_after = False
     replay_by_required_agents = False
+    replay_required_agents = None
     replay_count = 1
     eval_samples: int | None = None
     target_mode = "csv"
     replay_execution = "single"
     eval_name: str | None = None
     explicit_target: np.ndarray | None = None
+    explicit_base: np.ndarray | None = None
     selection_argument_seen = False
     target_argument_seen = False
     config_arguments: list[str] = []
@@ -578,9 +600,10 @@ def _run_evaluation() -> None:
             raise ValueError(
                 "Use checkpoint=<path>, mode=parallel|selective_auto_pick|"
                 "selective_manual_pick|required_agent_replays, result=success|fail, offset=<n>, "
-                "replay_after=true|false, replay_by_required_agents=true|false, replays=<positive count>, "
+                "replay_after=true|false, replay_by_required_agents=true|false, "
+                "replay_required_agents=<comma-separated positive counts>, replays=<positive count>, "
                 "eval_name=<label>, eval_map=<authored map>, eval_samples=<total episodes per map in parallel mode>, "
-                "target_position=x,y,z, replay_execution=single|"
+                "target_position=x,y,z, base_position=x,y,z, replay_execution=single|"
                 "parallel_capture, and "
                 "key=value overrides."
             )
@@ -604,6 +627,13 @@ def _run_evaluation() -> None:
             replay_after = _as_bool(value)
         elif key == "replay_by_required_agents":
             replay_by_required_agents = _as_bool(value)
+        elif key == "replay_required_agents":
+            try:
+                replay_required_agents = tuple(dict.fromkeys(int(part.strip()) for part in value.split(",")))
+            except ValueError:
+                raise ValueError("replay_required_agents must be comma-separated positive integers, e.g. 8,9,10.") from None
+            if any(count < 1 for count in replay_required_agents):
+                raise ValueError("replay_required_agents must contain only positive integers.")
         elif key == "replays":
             replay_count = int(value)
         elif key == "eval_name":
@@ -615,11 +645,14 @@ def _run_evaluation() -> None:
         elif key == "target":
             target_mode = value.lower()
             target_argument_seen = True
-        elif key == "target_position":
+        elif key in {"target_position", "base_position"}:
             coordinates = tuple(float(part) for part in value.split(","))
-            if len(coordinates) != 3:
-                raise ValueError("target_position must be x,y,z.")
-            explicit_target = np.asarray(coordinates, dtype=np.float32)
+            if len(coordinates) != 3 or not np.isfinite(coordinates).all():
+                raise ValueError(f"{key} must contain three finite coordinates x,y,z.")
+            if key == "base_position":
+                explicit_base = np.asarray(coordinates, dtype=np.float32)
+            else:
+                explicit_target = np.asarray(coordinates, dtype=np.float32)
         elif key == "replay_execution":
             replay_execution = value.lower()
         elif key in {"random_eval_map_id", "map_suite_map_id"}:
@@ -648,8 +681,12 @@ def _run_evaluation() -> None:
         elif selection_argument_seen or target_argument_seen:
             mode = "selective_auto_pick"
 
+    if explicit_base is not None and (mode != "selective_manual_pick" or explicit_target is None):
+        raise ValueError("base_position requires a manual replay with target_position=x,y,z.")
     if replay_by_required_agents and (mode != "parallel" or not replay_after):
         raise ValueError("replay_by_required_agents requires mode=parallel replay_after=true.")
+    if replay_required_agents is not None and not (replay_by_required_agents or mode == "required_agent_replays"):
+        raise ValueError("replay_required_agents requires replay_by_required_agents=true or mode=required_agent_replays.")
 
     if target_mode not in {"csv", "random"}:
         raise ValueError("target must be csv or random.")
@@ -663,9 +700,8 @@ def _run_evaluation() -> None:
             raise ValueError("eval_map uses the checkpoint's saved config and cannot be combined with level or map_suite_map_id.")
         level = _load_checkpoint_on_map(run_dir, eval_map, config_arguments)
     else:
-        checkpoint_level = None if explicit_level else _checkpoint_level_name(checkpoint)
-        if checkpoint_level is not None:
-            config_arguments.insert(0, f"level={checkpoint_level}")
+        if not explicit_level:
+            config_arguments = _checkpoint_level_arguments(checkpoint) + config_arguments
         level = load_level_cli(config_arguments)
     if eval_samples is not None and (eval_samples < 1 or mode != "parallel"):
         raise ValueError("eval_samples requires a positive episode count and mode=parallel.")
@@ -673,12 +709,16 @@ def _run_evaluation() -> None:
     authored_single_map = not use_map_suite and (
         eval_map is not None or replay_by_required_agents or eval_samples is not None
     )
-    if mode == "required_agent_replays" and (use_map_suite or level.training.randomize_base
-                                             or level.evaluation.eval_differes_from_training_map):
-        raise ValueError("required_agent_replays needs one authored map with a fixed base.")
+    if mode == "required_agent_replays" and (use_map_suite or level.evaluation.eval_differes_from_training_map):
+        raise ValueError("required_agent_replays needs one authored map.")
     if replay_by_required_agents or mode == "required_agent_replays":
         if not level.evaluation.eval_video:
             raise ValueError("Required-agent replays need inspection_evaluation.eval_video=true.")
+    if replay_required_agents is not None:
+        from swarmecho.training.random_evaluation import required_agent_replay_classes
+
+        replay_required_agents = required_agent_replay_classes(
+            replay_required_agents, resolve_evaluation_level(level).env.num_agents)
     if suite_map_id is not None:
         import re
         from dataclasses import replace
@@ -711,7 +751,8 @@ def _run_evaluation() -> None:
         from swarmecho.training.random_evaluation import write_geometry_selected_replays
 
         root = create_eval_run_root(run_dir, checkpoint, level, eval_name=eval_name)
-        write_geometry_selected_replays(model, level, root, checkpoint=checkpoint, eval_name=eval_name)
+        write_geometry_selected_replays(model, level, root, checkpoint=checkpoint, eval_name=eval_name,
+                                        replay_required_agents=replay_required_agents)
         return
     if (use_map_suite or authored_single_map) and mode == "parallel":
         from swarmecho.training.random_evaluation import prepare_evaluation_maps, evaluate_map_suite
@@ -735,6 +776,7 @@ def _run_evaluation() -> None:
             eval_name=eval_name,
             sampling_kwargs=inspection_sampling_kwargs(level, checkpoint=checkpoint),
             replay_by_required_agents=replay_by_required_agents,
+            replay_required_agents=replay_required_agents,
             eval_samples=eval_samples,
             authored_single_map=authored_single_map,
         )
@@ -778,6 +820,7 @@ def _run_evaluation() -> None:
         return
 
     selected_target: np.ndarray | None = None
+    selected_base: np.ndarray | None = None
     selected_obstacle_min: np.ndarray | None = None
     selected_obstacle_max: np.ndarray | None = None
     selected_lane: int | None = None
@@ -811,6 +854,7 @@ def _run_evaluation() -> None:
         )
     elif mode == "selective_manual_pick":
         selected_target = explicit_target
+        selected_base = explicit_base
         replay_tag = "TARGET"
         terminal_print("[REPLAY] selected target for replay rendering", flush=True)
     elif (
@@ -827,6 +871,10 @@ def _run_evaluation() -> None:
             success_condition=level.env.success_condition,
         )
         selected_records = load_eval_info_csv(source_csv)
+        if level.training.randomize_base:
+            if "base_positions" not in selected_records:
+                raise ValueError("This CSV has no recorded base positions. Run parallel evaluation to record fresh base/target pairs.")
+            selected_base = selected_records["base_positions"][selected_lane]
         selected_obstacle_min, selected_obstacle_max = eval_layout_for_csv(source_csv)
         if selected_obstacle_min is None and selected_records["obstacle_min"].shape[1]:
             selected_obstacle_min = selected_records["obstacle_min"][selected_lane]
@@ -839,6 +887,8 @@ def _run_evaluation() -> None:
     artifact_replay_tag = replay_tag
     if replay_tag == "TARGET" and selected_target is not None:
         artifact_replay_tag = _target_artifact_suffix(selected_target)
+        if selected_base is not None:
+            artifact_replay_tag += "_BASE_" + _target_artifact_suffix(selected_base).removeprefix("TARGET-REPLAY_")
     if replay_execution == "parallel_capture" and selected_lane is None:
         raise ValueError(
             "replay_execution=parallel_capture requires mode=selective_auto_pick "
@@ -861,6 +911,7 @@ def _run_evaluation() -> None:
             level,
             max_steps=max_steps,
             target_position=selected_target,
+            base_position=selected_base,
             obstacle_min=selected_obstacle_min,
             obstacle_max=selected_obstacle_max,
             **(inspection_sampling_kwargs(level, checkpoint=checkpoint) if selected_target is None else {}),

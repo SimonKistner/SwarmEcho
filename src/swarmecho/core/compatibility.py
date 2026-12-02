@@ -14,6 +14,7 @@ LEGACY_LOCAL_G03_LEVEL = "G03_legacy_random_buildings"
 
 LEVEL_ALIASES = {
     "G03": DEFAULT_LEVEL_NAME,
+    "G03_CLU": DEFAULT_LEVEL_NAME,
     "G03_random_buildings": DEFAULT_LEVEL_NAME,
     "CLU_G01_static": "G01_CLU_static",
 }

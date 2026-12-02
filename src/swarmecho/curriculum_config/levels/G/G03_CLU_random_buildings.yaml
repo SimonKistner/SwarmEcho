@@ -1,4 +1,4 @@
-# CLU G03 quickstart using the winning run’s training mechanisms.
+# Shared local and cluster G03 preset with a newly sampled floor-cell base each episode.
 # 3600 training maps, 400 separate validation maps and automatic seven-drone deployment.
 env:
   map_names: [] # Persistent random buildings replace the authored G02 suite.
@@ -35,7 +35,7 @@ env:
 
 random_buildings:
   enabled: true
-  advanced_exclustion_base_LOS: true # All in-range base-visible cells plus one around-corner cell when enabled.
+  advanced_exclustion_base_LOS: true # Legacy pool metadata. Episode sampling uses all physically legal target volume.
 
   # Match the generation settings of the existing 5000-map, 15 m pool.
   # Source-fingerprint compatibility is checked separately by the bank loader.
@@ -102,11 +102,11 @@ training:
 
   target_spawn_eligibility:
     enabled: true # Startup preparation is independent of success-based adaptive spawning.
-    samples_per_map: 800 # Accepted full-budget targets; shared cached per-cell requirement histograms.
-    minimum_cell_fraction: 0.01 # Retain cells with at least 8 of the 800 accepted probes.
+    samples_per_map: 800 # Full-budget probes per map, divided across legal floor-cell bases.
+    minimum_cell_fraction: 0.01 # Fraction of accepted probes for the selected base.
 
   geo_probe_auxiliary:
-    lambda_target: 0.0
+    lambda_target: 0.3
     metric_threshold: 0.8 # Thresholded similarity/exact masks; soft overlap and BCE have no cutoff.
     gradient_diagnostics: true # Existing training.diagnostics_every; one PPO minibatch.
     head:
@@ -119,12 +119,12 @@ training:
     schedule:
       warmup_updates: 10 # PPO continues; auxiliary gradient into the policy stays zero.
       ramp_updates: 100 # Valid-supervision cycles 11..110 linearly reach lambda_target.
-  seed: 456789
+  seed: 456802
   map_selection_seed: 456789 # Freeze the winning training/held-out split.
   map_pool_path: null # Reuse a compatible bank or build one for a fresh run.
   checkpoint_path: null # Start fresh. Set ckpt_loading_mode=resume to continue an interrupted run.
 
-  randomize_base: false
+  randomize_base: true
 
   dynamic_max_geo_distance:
     candidate_spacing_fraction: 0.5 # 216 accepted uniform-random points on a 15 m cube, plus legal roadmap/launch anchors.

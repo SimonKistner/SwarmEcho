@@ -42,6 +42,7 @@ swarmecho-build-random-bank = "swarmecho.curriculum_config.maps.random_building_
 swarmecho-check-spawn-pairs = "swarmecho.analysis.check_spawn_pairs:main"
 swarmecho-evaluate = "swarmecho.training.evaluate:main"
 swarmecho-inspect = "swarmecho.visualize.inspector:main"
+swarmecho-thesis-inspect = "swarmecho.thesis_inspector.inspector:main"
 
 [build-system]
 requires = ["hatchling"]
