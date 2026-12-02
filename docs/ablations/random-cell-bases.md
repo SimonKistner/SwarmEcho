@@ -198,3 +198,26 @@ a replacement. Remote availability was taken from the fetched run record, not
 checked through a live cluster session. The actual submission planner and manifest
 validator accepted all 12 unique run names; no matching local run/receipt folders
 were found. No submissions were executed.
+
+## Additional TarMAC seeds (2 December 2026)
+
+`cluster/manifests/random-base/g03_rb_tm_extra_seeds.json` adds only seeds
+456804 and 456805 to `TM_A0` and `TM_A03`: four new runs, bringing each of
+those two groups to five seeds. The no-TarMAC groups remain at three seeds.
+The names, W&B groups, forward curriculum, 2B budget and pinned building pool
+match the existing runs. The current G03 level matches their submission snapshots.
+
+| Trial | Variant | Seed |
+|---|---|---:|
+| 1 | TM_A0 | 456804 |
+| 2 | TM_A03 | 456804 |
+| 3 | TM_A0 | 456805 |
+| 4 | TM_A03 | 456805 |
+
+Submit the additional four runs from the repository root in PowerShell:
+
+```powershell
+.\cluster\submit.ps1 -Config .\cluster\manifests\random-base\g03_rb_tm_extra_seeds.json
+```
+
+The original twelve-run manifest is unchanged. No submissions were executed.

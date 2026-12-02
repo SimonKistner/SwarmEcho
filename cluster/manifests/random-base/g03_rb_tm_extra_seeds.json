@@ -1,0 +1,33 @@
+{
+  "level": "G03_CLU_random_buildings",
+  "description": "Additional seeds 456804 and 456805 for the existing random-base forward-curriculum TarMAC groups, auxiliary loss 0 and 0.3; 2B steps, hold50 cleanup.",
+  "seeds": [
+    456804,
+    456805
+  ],
+  "trial_order": "seed_first",
+  "wandb_mode": "online",
+  "overrides": [
+    "training.total_timesteps=2000000000",
+    "training.randomize_base=true",
+    "training.minimum_geodesic_separation=false",
+    "training.dynamic_max_geo_distance.enabled=true",
+    "training.dynamic_max_geo_distance.mode=global_candidates",
+    "training.target_spawn_eligibility.enabled=true",
+    "training.target_curriculum.mode=forward",
+    "training.geo_probe_auxiliary.enabled=true",
+    "training.map_selection_seed=456789",
+    "training.map_pool_path=/pfss/mlde/workspaces/mlde_wsp_RAI_WS/ar44ruca/swarm_echo/map_pools/pool_20261125T215935Z_5a2b40b6bd12_seed3625254612_d3041f"
+  ],
+  "variations": {
+    "TM_A0": [
+      "training.geo_probe_auxiliary.lambda_target=0.0",
+      "network.memory_comm_enabled=true"
+    ],
+    "TM_A03": [
+      "training.geo_probe_auxiliary.lambda_target=0.3",
+      "network.memory_comm_enabled=true"
+    ]
+  },
+  "name": "G03_RB_fwd_H50C_2B"
+}

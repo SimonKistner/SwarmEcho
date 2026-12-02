@@ -15,3 +15,4 @@ feat: prepare the five-seed relay holding and cleanup study
 - Prepare the four-way random-base TarMAC/auxiliary-loss comparison and a local correctness/timing workflow covering sampling, checkpoint cases, and all four training controls.
 - Pin the random-base ablation matrix to the compatible existing G03 cluster pool and use concise paired-run names with documented submission indices and verified local sampling/training results for all four controls.
 - Reduce the random-base ablation matrix to three paired seeds (456801–456803), retaining the forward curriculum for all four variants: 12 runs total.
+- Add seeds 456804 and 456805 for the two TarMAC-enabled random-base ablations, retaining their existing groups and settings in a separate four-run submission manifest.
